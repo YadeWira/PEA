@@ -121,8 +121,8 @@ end;
 
 const
   NIN = 12;                    { mixer inputs }
-  HBITS = 22;                  { hashed tables: 2^22 counters each, in buckets of 16 }
-  HMASKV = (1 shl HBITS) - 1;
+  HBITS_MIN = 16;              { hashed tables: 2^hbits counters each, in buckets of 16; }
+  HBITS_MAX = 22;              { hbits follows the data's size (both sides know it) }
   NHASH = 7;                   { orders 2, 3, 4, 6, sparse 1, sparse 2, x86 }
   MMBITS = 20;                 { match model hash table }
   MINLEN = 6;
@@ -139,7 +139,8 @@ type
     { tables }
     t0: array of LongWord;     { order 0: 256 }
     t1: array of LongWord;     { order 1: 65536 }
-    th: array of LongWord;     { hashed: NHASH * 2^HBITS }
+    th: array of LongWord;     { hashed: NHASH * 2^hbits }
+    hbits: Integer;
     hh: array[0..NHASH - 1] of LongWord;   { this byte's context hashes }
     bk: array[0..NHASH - 1] of SizeInt;    { this nibble's bucket in each table }
     idx: array[0..NHASH + 1] of PCounter;  { the counters used for this bit }
@@ -172,7 +173,10 @@ begin
   SetLength(m.hist, size + 8);
   SetLength(m.t0, 256 * 1);
   SetLength(m.t1, 65536);
-  SetLength(m.th, NHASH shl HBITS);
+  { about two counters per bit of data: a small file needs small tables }
+  m.hbits := HBITS_MIN;
+  while (m.hbits < HBITS_MAX) and ((Int64(1) shl m.hbits) < Int64(size) * 2) do Inc(m.hbits);
+  SetLength(m.th, NHASH shl m.hbits);
   for i := 0 to High(m.t0) do m.t0[i] := LongWord(1) shl 31;
   for i := 0 to High(m.t1) do m.t1[i] := LongWord(1) shl 31;
   for i := 0 to High(m.th) do m.th[i] := LongWord(1) shl 31;
@@ -242,7 +246,7 @@ begin
   for i := 0 to NHASH - 1 do begin
     if m.bitPos = 0 then h := m.hh[i] else h := Hash(m.hh[i], m.c0);
     chk := (h shr 8) or 1;
-    b := (SizeInt(i) shl HBITS) + SizeInt((h and (HMASKV shr 4)) shl 4);
+    b := (SizeInt(i) shl m.hbits) + SizeInt((h and ((LongWord(1) shl m.hbits - 1) shr 4)) shl 4);
     if m.th[b] <> chk then begin
       m.th[b] := chk;
       for k := 1 to 15 do m.th[b + k] := LongWord(1) shl 31;
