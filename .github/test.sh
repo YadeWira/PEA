@@ -11,6 +11,7 @@ OUT=$HERE/build/ci
 T=$OUT/tests
 "$T/test_blake3" pas/tests/kat.txt | tail -1
 "$T/test_format" | tail -1
+"$T/test_nrv" pas/tests/nrv_golden.txt tests/samples | tail -1
 PEA=$OUT/pea pas/tests/cli.sh | tail -1
 "$OUT/pea" selftest | tail -1
 # the round trip of every sample, and the .pea of each, hashed
