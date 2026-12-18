@@ -25,7 +25,7 @@ begin
 end;
 
 var
-  inb, outb: TBytes;
+  inb, outb, exb: TBytes;
   n: SizeUInt;
   r, lvl: Integer;
 begin
@@ -37,6 +37,15 @@ begin
       PByte(inb), Length(inb), PByte(outb), n);
     if r <> NRV_OK then begin Writeln('error ', r); Halt(1); end;
     WriteAll(ParamStr(6), PByte(outb), n);
+  end else if ParamStr(1) = 'm' then begin
+    { m FAM BB LEVEL IN EXPECTED : does NrvCompressMatch accept it? }
+    inb := ReadAll(ParamStr(5));
+    outb := ReadAll(ParamStr(6));
+    SetLength(exb, NrvBound(Length(inb)));
+    lvl := StrToInt(ParamStr(4));
+    r := NrvCompressMatch(StrToInt(ParamStr(2)), StrToInt(ParamStr(3)), lvl, NrvUpxMaxOffset(lvl), NRV_NO_LIMIT,
+      PByte(inb), Length(inb), PByte(exb), PByte(outb), Length(outb));
+    Writeln('match: ', r);
   end else begin
     inb := ReadAll(ParamStr(4));
     SetLength(outb, StrToInt(ParamStr(5)) + 1);

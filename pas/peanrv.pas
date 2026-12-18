@@ -27,6 +27,7 @@ const
   NRV_E_ERROR = -1;          { bad input, or the output does not fit }
   NRV_E_NOMEM = -2;
   NRV_E_ARGUMENT = -3;
+  NRV_E_MISMATCH = -4;       { NrvCompressMatch: the output left the expected bytes }
 
   NRV_NO_LIMIT = High(LongWord);
 
@@ -40,6 +41,11 @@ function NrvDecode(fam, bbsize: Integer; src: PByte; slen: SizeUInt;
   NrvBound(slen) bytes. }
 function NrvCompress(fam, bbsize, level: Integer; maxOffset, maxMatch: LongWord;
   src: PByte; slen: SizeUInt; dst: PByte; out dlen: SizeUInt): Integer;
+
+{ As NrvCompress, but stops as soon as the output can no longer be the
+  elen bytes at expect: NRV_OK only if it is exactly them. }
+function NrvCompressMatch(fam, bbsize, level: Integer; maxOffset, maxMatch: LongWord;
+  src: PByte; slen: SizeUInt; dst: PByte; expect: PByte; elen: SizeUInt): Integer;
 
 function NrvBound(slen: SizeUInt): SizeUInt;
 
@@ -262,6 +268,11 @@ type
     bbB: LongWord;
     bbK, bbS, bbS8: LongWord;
     bbP, bbOp: PByte;
+    { NrvCompressMatch: the bytes the output has to be }
+    expect: PByte;
+    elen: SizeUInt;
+    checked: PByte;            { output before this was compared }
+    dst0: PByte;
     { window }
     n, f: LongWord;
     maxChain, niceLength: LongWord;
@@ -702,8 +713,25 @@ begin
   c.bpPtr := c.ip - c.look;
 end;
 
-function NrvCompress(fam, bbsize, level: Integer; maxOffset, maxMatch: LongWord;
-  src: PByte; slen: SizeUInt; dst: PByte; out dlen: SizeUInt): Integer;
+{ the output before the current bit word is final: compare what is new }
+function Diverged(var c: TNrvState): Boolean;
+var fin: PByte; k, a, z: SizeUInt;
+begin
+  if c.bbK > 0 then fin := c.bbP else fin := c.bbOp;
+  a := c.checked - c.dst0;
+  z := fin - c.dst0;
+  if z > c.elen then Exit(True);
+  k := a;
+  while k < z do begin   { not a for loop: z - 1 would wrap when z = 0 }
+    if c.dst0[k] <> c.expect[k] then Exit(True);
+    Inc(k);
+  end;
+  c.checked := fin;
+  Result := False;
+end;
+
+function NrvCompressCore(fam, bbsize, level: Integer; maxOffset, maxMatch: LongWord;
+  src: PByte; slen: SizeUInt; dst: PByte; out dlen: SizeUInt; expect: PByte; elen: SizeUInt): Integer;
 var
   c: TNrvState;
   sc: TLevel;
@@ -729,6 +757,10 @@ begin
   c.inp := src; c.ip := src; c.inEnd := src + slen;
   c.bbS := bbsize; c.bbS8 := bbsize div 8;
   c.bbOp := dst;
+  c.dst0 := dst;
+  c.checked := dst;
+  c.expect := expect;
+  c.elen := elen;
   ii := c.ip;
   lit := 0;
   if SWD_F < c.maxMatch then c.f := SWD_F else c.f := c.maxMatch;
@@ -788,6 +820,7 @@ begin
     CodeRun(c, ii, lit);
     lit := 0;
     CodeMatch(c, mLen, mOff);
+    if (expect <> nil) and Diverged(c) then begin SwdExit(c); Exit(NRV_E_MISMATCH); end;
     c.maxChain := sc.maxChain;
     FindMatch(c, mLen, 1 + ahead);
   end;
@@ -800,6 +833,22 @@ begin
   SwdExit(c);
   dlen := c.bbOp - dst;
   Result := NRV_OK;
+  if expect <> nil then begin
+    if (dlen <> elen) or Diverged(c) then Result := NRV_E_MISMATCH;
+  end;
+end;
+
+function NrvCompress(fam, bbsize, level: Integer; maxOffset, maxMatch: LongWord;
+  src: PByte; slen: SizeUInt; dst: PByte; out dlen: SizeUInt): Integer;
+begin
+  Result := NrvCompressCore(fam, bbsize, level, maxOffset, maxMatch, src, slen, dst, dlen, nil, 0);
+end;
+
+function NrvCompressMatch(fam, bbsize, level: Integer; maxOffset, maxMatch: LongWord;
+  src: PByte; slen: SizeUInt; dst: PByte; expect: PByte; elen: SizeUInt): Integer;
+var n: SizeUInt;
+begin
+  Result := NrvCompressCore(fam, bbsize, level, maxOffset, maxMatch, src, slen, dst, n, expect, elen);
 end;
 
 end.

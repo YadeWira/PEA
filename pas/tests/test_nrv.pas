@@ -55,6 +55,18 @@ begin
       golden[i] + ': compress');
     SetLength(outb, n);
     Check((IntToStr(n) = parts[4]) and (Hex(Blake3_128(outb)) = parts[5]), golden[i] + ': the bytes of UCL');
+    { the early-stopping compare: the same bytes pass, one changed byte
+      anywhere does not }
+    SetLength(back, NrvBound(Length(smp)));
+    Check(NrvCompressMatch(fam, bb, lvl, NrvUpxMaxOffset(lvl), NRV_NO_LIMIT, PByte(smp), Length(smp),
+      PByte(back), PByte(outb), Length(outb)) = NRV_OK, golden[i] + ': match accepts its bytes');
+    for k := 0 to 2 do begin
+      bad := Copy(outb);
+      j := (Length(bad) - 1) * k div 2;
+      bad[j] := bad[j] xor $10;
+      Check(NrvCompressMatch(fam, bb, lvl, NrvUpxMaxOffset(lvl), NRV_NO_LIMIT, PByte(smp), Length(smp),
+        PByte(back), PByte(bad), Length(bad)) = NRV_E_MISMATCH, golden[i] + ': match refuses a changed byte');
+    end;
     SetLength(back, Length(smp) + 16);
     Check((NrvDecode(fam, bb, PByte(outb), Length(outb), PByte(back), Length(back), m) = NRV_OK) and
       (m = SizeUInt(Length(smp))) and CompareMem(PByte(back), PByte(smp), m), golden[i] + ': decode');

@@ -168,7 +168,7 @@ end;
 
 function TryCand(const a: TBytes; const c: TCand; const order: TBytes; out s: TUpxStream): Boolean;
 var
-  got, n: SizeUInt;
+  got: SizeUInt;
   re: TBytes;
   i: Integer;
 begin
@@ -182,9 +182,8 @@ begin
   re := nil;
   SetLength(re, NrvBound(c.ULen));
   for i := 0 to High(order) do begin
-    if NrvCompress(s.Fam, s.BB, order[i], NrvUpxMaxOffset(order[i]), NRV_NO_LIMIT,
-                   PByte(s.Plain), c.ULen, PByte(re), n) <> NRV_OK then Continue;
-    if (n = SizeUInt(c.CLen)) and CompareMem(PByte(re), @a[c.Pos], n) then begin
+    if NrvCompressMatch(s.Fam, s.BB, order[i], NrvUpxMaxOffset(order[i]), NRV_NO_LIMIT,
+                   PByte(s.Plain), c.ULen, PByte(re), @a[c.Pos], c.CLen) = NRV_OK then begin
       s.Level := order[i];
       Exit(True);
     end;
