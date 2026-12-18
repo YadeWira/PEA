@@ -150,7 +150,8 @@ function CodecDecode(const c: TBytes; first: SizeInt; cap: QWord): TBytes;
 var
   p: SizeInt;
   segs: array of TSeg;
-  nseg, i: QWord;
+  nseg, i: SizeInt;
+  nsegv: QWord;
   total: QWord;
   o: SizeInt;
   fam, bb: Integer;
@@ -180,8 +181,9 @@ var
 
 begin
   p := first;
-  nseg := GetVar;
-  if nseg > QWord(Length(c)) then raise ECodec.Create('damaged: too many segments');
+  nsegv := GetVar;
+  if nsegv > QWord(Length(c)) then raise ECodec.Create('damaged: too many segments');
+  nseg := SizeInt(nsegv);
   segs := nil;
   SetLength(segs, nseg);
   total := 0;
