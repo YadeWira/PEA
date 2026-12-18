@@ -101,8 +101,8 @@ begin
   Result := c shr 20;   { 12 bits }
 end;
 
-{ Step by step on purpose: FPC 3.2 miscomputes this as one expression that
-  mixes the LongWord, a negative Int64 and the 32-bit mask. }
+{ Step by step on purpose: in FPC 3.2 a LongWord(...) cast around the whole
+  expression makes it evaluate the Int64 arithmetic inside in 32 bits. }
 procedure CounterUpdate(var c: LongWord; y, limit: Integer); inline;
 var n: Integer; p, delta, v: Int64;
 begin
