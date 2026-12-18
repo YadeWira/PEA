@@ -11,10 +11,10 @@
         14    16  BLAKE3-128 of the original
         30     -  payload
 
-  Today every file is stored: this is the base layer (stage 1 of the plan),
-  the container, the command and the checks around them, before any
-  container parser or codec. A coded payload (flag 0) is reserved for the
-  stream tree that comes next and is refused by this version. }
+  Stored (flag 1): the payload is the original. Coded (flag 0): the
+  payload is peacodec's, the file cut into segments, UPX streams kept
+  unpacked with their recipe. A file with no stream PEA rebuilds is
+  stored. }
 unit peaformat;
 
 {$I pea.inc}
@@ -23,7 +23,7 @@ unit peaformat;
 
 interface
 
-uses SysUtils, peablake3;
+uses SysUtils, peablake3, peacodec;
 
 const
   PEA_FORMAT = 1;
@@ -82,19 +82,26 @@ begin
 end;
 
 function PeaEncode(const a: TBytes; out st: TPeaStats): TBytes;
-var h: THash16; i: Integer;
+var h: THash16; i: Integer; payload: TBytes; cst: TCodecStats;
 begin
   st := Default(TPeaStats);
   h := Blake3_128(a);
-  SetLength(Result, PEA_HEADER + Length(a));
+  payload := CodecEncode(a, cst);
+  if payload = nil then begin
+    SetLength(Result, PEA_HEADER + Length(a));
+    if Length(a) > 0 then Move(a[0], Result[PEA_HEADER], Length(a));
+    st.StoredBytes := QWord(Length(a));
+  end else begin
+    SetLength(Result, PEA_HEADER + Length(payload));
+    Move(payload[0], Result[PEA_HEADER], Length(payload));
+    st.Streams := cst.Streams;
+  end;
   FillChar(Result[0], PEA_HEADER, 0);
   for i := 0 to 3 do Result[i] := PEA_MAGIC[i];
   Result[4] := PEA_FORMAT;
-  Result[5] := PEA_FLAG_STORED;
+  if payload = nil then Result[5] := PEA_FLAG_STORED;
   Wr64(Result, 6, QWord(Length(a)));
   for i := 0 to 15 do Result[14 + i] := h[i];
-  if Length(a) > 0 then Move(a[0], Result[PEA_HEADER], Length(a));
-  st.StoredBytes := QWord(Length(a));
 end;
 
 function PeaDecodeData(const c: TBytes; cap: QWord): TBytes;
@@ -103,9 +110,14 @@ begin
   if c[4] <> PEA_FORMAT then
     raise EPeaFormat.Create('a .pea of format ' + IntToStr(c[4]) + ', which this version does not read (it reads ' +
                             IntToStr(PEA_FORMAT) + ')');
-  if (c[5] and PEA_FLAG_STORED) = 0 then
-    raise EPeaFormat.Create('a coded .pea, which this version does not read (it only stores)');
   if (c[5] and not PEA_FLAG_STORED) <> 0 then raise EPeaFormat.Create('damaged header (flags)');
+  if (c[5] and PEA_FLAG_STORED) = 0 then begin
+    try
+      Exit(CodecDecode(c, PEA_HEADER, cap));
+    except
+      on e: ECodec do raise EPeaFormat.Create(e.Message);
+    end;
+  end;
   if QWord(Length(c) - PEA_HEADER) > cap then raise EPeaFormat.Create('damaged: longer than its declared size');
   Result := Copy(c, PEA_HEADER, Length(c) - PEA_HEADER);
 end;
