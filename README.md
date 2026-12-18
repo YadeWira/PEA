@@ -1,22 +1,25 @@
 # PEA
 
-**PEA** (packEXE Algorithm) compresses executables losslessly: `pea a app.exe`
-gives `app.exe.pea`, and `pea x` gives back the very same bytes.
+**PEA** (packEXE Algorithm) is a lossless recompressor for executables:
+`pea a app.exe` gives `app.exe.pea`, and `pea x` gives back the very same
+bytes.
 
-It takes two kinds of input:
-
-- **UPX-packed executables** (PE, ELF, Mach-O), the main target. UPX's
-  compression is undone, the real code and data are kept under a stronger
-  model, and on extraction the packed file is rebuilt byte for byte, UPX
-  stub and all.
-- **Plain executables**, not packed. There is nothing to undo, so they go
-  straight to the model for code.
+It takes executables in general (PE, ELF, Mach-O) and models what they are
+made of: machine code, with its call and jump addresses, tables, resources
+and strings. When a file was packed with UPX, PEA first undoes UPX's
+compression, so the model sees the real code, and on extraction it
+rebuilds the packed file byte for byte, UPX stub and all.
 
 Whatever PEA cannot rebuild exactly goes through as bytes: the original
 always comes back.
 
-Later, a second mode will pack an executable that still runs, like UPX,
-but faster, and unpacks back to the very original bytes.
+## Two modes
+
+1. **`.pea` files** (the main one): the best ratio, for storing and
+   sending executables.
+2. **Packed executables** (later): like UPX, the result still runs, but
+   it packs and starts faster, and `pea` unpacks it back to the very
+   original bytes.
 
 ## Status
 

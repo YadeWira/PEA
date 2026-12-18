@@ -1,7 +1,7 @@
 # PEA research notes
 
-PEA (packEXE Algorithm) recompresses executables that were packed with UPX.
-It unpacks the compressed blocks, stores the real code and data with a
+PEA (packEXE Algorithm) recompresses executables in general; when one was packed with UPX,
+it unpacks the compressed blocks, stores the real code and data with a
 stronger model, and rebuilds the packed file byte for byte on extraction.
 If a block cannot be rebuilt exactly, it goes through as bytes.
 
