@@ -5,17 +5,18 @@
   Payload (format 1, not frozen):
     varint  segment count
     per segment:
-      byte  kind: 0 bytes as they are, 1 an NRV stream
+      byte  kind: 0 bytes as they are, 1 a UPX stream
       kind 0: varint length
-      kind 1: byte UPX method (2..10), byte level (1..10),
+      kind 1: byte UPX method (2..10 NRV, 14 LZMA), byte level (1..10),
+              byte props (LZMA: pb * 45 + lp * 9 + lc; NRV: 0),
               varint packed length, varint unpacked length
     byte    model: 1 = E8/E9 transform, then peacm
     varint  data length
     then the data through the model: each segment's data, in order, the
     bytes or the unpacked bytes
-  The stream is rebuilt with NrvCompress(method's family and width, level,
-  UPX's max_offset for that level) and has to come out at its packed
-  length: anything else is a damaged .pea.
+  The stream is rebuilt with peaupx's UpxPack (peanrv or pealzma with UPX's
+  parameters for that level) and has to come out at its packed length:
+  anything else is a damaged .pea.
 
   SPDX-License-Identifier: MIT }
 unit peacodec;
@@ -26,7 +27,7 @@ unit peacodec;
 
 interface
 
-uses SysUtils, peanrv, peaupx, peacm;
+uses SysUtils, peaupx, peacm;
 
 type
   ECodec = class(Exception);
@@ -47,7 +48,7 @@ implementation
 
 const
   SEG_RAW = 0;
-  SEG_NRV = 1;
+  SEG_UPX = 1;
   MODEL_CM = 1;
 
 type
@@ -111,7 +112,7 @@ begin
     if ss[i].Pos > pos then begin
       b.Put(SEG_RAW); b.PutVar(ss[i].Pos - pos);
     end;
-    b.Put(SEG_NRV); b.Put(ss[i].Method); b.Put(ss[i].Level);
+    b.Put(SEG_UPX); b.Put(ss[i].Method); b.Put(ss[i].Level); b.Put(ss[i].Props);
     b.PutVar(ss[i].CLen); b.PutVar(ss[i].ULen);
     pos := ss[i].Pos + ss[i].CLen;
   end;
@@ -142,7 +143,7 @@ end;
 
 type
   TSeg = record
-    Kind, Method, Level: Integer;
+    Kind, Method, Level, Props: Integer;
     CLen, ULen: QWord;
   end;
 
@@ -154,9 +155,7 @@ var
   nsegv: QWord;
   total: QWord;
   o: SizeInt;
-  fam, bb: Integer;
   re, data: TBytes;
-  n: SizeUInt;
   dlen, dsum: QWord;
   dp: SizeInt;
 
@@ -195,12 +194,12 @@ begin
           segs[i].CLen := GetVar;
           segs[i].ULen := segs[i].CLen;
         end;
-      SEG_NRV:
+      SEG_UPX:
         begin
           segs[i].Method := Get;
           segs[i].Level := Get;
-          if (segs[i].Method < UPX_M_NRV2B_LE32) or (segs[i].Method > UPX_M_NRV2E_LE16) or
-             (segs[i].Level < 1) or (segs[i].Level > 10) then
+          segs[i].Props := Get;
+          if not UpxRecipeValid(segs[i].Method, segs[i].Level, segs[i].Props) then
             raise ECodec.Create('damaged: an unknown stream recipe');
           segs[i].CLen := GetVar;
           segs[i].ULen := GetVar;
@@ -229,12 +228,10 @@ begin
     if segs[i].Kind = SEG_RAW then begin
       if segs[i].ULen > 0 then Move(data[dp], Result[o], segs[i].ULen);
     end else begin
-      UpxMethodToNrv(segs[i].Method, fam, bb);
-      SetLength(re, NrvBound(segs[i].ULen));
-      if (NrvCompress(fam, bb, segs[i].Level, NrvUpxMaxOffset(segs[i].Level), NRV_NO_LIMIT,
-                      @data[dp], segs[i].ULen, PByte(re), n) <> NRV_OK) or (n <> segs[i].CLen) then
+      if not UpxPack(segs[i].Method, segs[i].Level, segs[i].Props, @data[dp], segs[i].ULen, re) or
+         (QWord(Length(re)) <> segs[i].CLen) then
         raise ECodec.Create('damaged: a stream does not pack to its size');
-      if n > 0 then Move(re[0], Result[o], n);
+      Move(re[0], Result[o], Length(re));
     end;
     Inc(dp, segs[i].ULen);
     Inc(o, segs[i].CLen);

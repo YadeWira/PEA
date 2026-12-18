@@ -1,5 +1,5 @@
 { peaupx - finds the compressed streams UPX left in a file, and which of
-  them peanrv rebuilds byte for byte.
+  them peanrv (NRV2B/2D/2E) or pealzma (LZMA) rebuilds byte for byte.
 
   Two ways to find a stream, so that no single UPX version's layout has to
   be known:
@@ -11,7 +11,9 @@
     filter parameter, then the compressed bytes): any 12 bytes that read as
     one, followed by sz_cpr bytes that decode to exactly sz_unc bytes.
   A stream counts only if it decodes, the decoder takes exactly its bytes,
-  and peanrv at some level gives them back exactly. Everything else of the
+  and the encoder at some UPX level gives them back exactly. An LZMA stream
+  is UPX's 2-byte header ((lc+lp) shl 3 or pb, lp shl 4 or lc) and then
+  the raw range-coded bytes. Everything else of the
   file stays as it is.
 
   SPDX-License-Identifier: MIT }
@@ -23,7 +25,7 @@ unit peaupx;
 
 interface
 
-uses SysUtils, peanrv;
+uses SysUtils, peanrv, pealzma;
 
 const
   { UPX's method numbers (conf.h) }
@@ -34,8 +36,9 @@ const
 type
   TUpxStream = record
     Pos, CLen, ULen: SizeInt;   { where in the file, packed and unpacked sizes }
-    Method: Integer;            { UPX's number: 2..10 NRV }
-    Fam, BB: Integer;           { peanrv's family and bit-buffer width }
+    Method: Integer;            { UPX's number: 2..10 NRV, 14 LZMA }
+    Fam, BB: Integer;           { NRV: peanrv's family and bit-buffer width }
+    Props: Integer;             { LZMA: pb * 45 + lp * 9 + lc }
     Level: Integer;             { 1..10: the level that rebuilds it; 0: none found }
     Plain: TBytes;              { the unpacked bytes }
   end;
@@ -53,10 +56,17 @@ type
 { The PackHeaders in a (little-endian formats, not the DOS ones). }
 function UpxFindHeaders(const a: TBytes): TUpxHeaders;
 
-{ The streams of a, in file order, without overlaps; each with Level > 0
-  is rebuilt exactly by NrvCompress(Fam, BB, Level, NrvUpxMaxOffset(Level)).
-  Streams no level rebuilds are left out (they stay as bytes). }
+{ The streams of a, in file order, without overlaps; UpxPack rebuilds each
+  exactly from its Plain bytes. Streams no level rebuilds are left out
+  (they stay as bytes). }
 function UpxFindStreams(const a: TBytes): TUpxStreams;
+
+{ The packed stream for method (2..10 or 14), level (1..10) and props
+  (LZMA only) from plain[0..ulen); False on bad arguments. }
+function UpxPack(method, level, props: Integer; plain: PByte; ulen: SizeUInt; out outb: TBytes): Boolean;
+
+{ Whether method and props name a stream UpxPack can make. }
+function UpxRecipeValid(method, level, props: Integer): Boolean;
 
 procedure UpxMethodToNrv(method: Integer; out fam, bb: Integer);
 
@@ -144,6 +154,67 @@ begin
   end;
 end;
 
+function LzmaParamsFor(level, props: Integer; ulen: SizeUInt; out p: TLzmaParams): Boolean;
+begin
+  Result := LzmaUpxParams(level, UPX_M_LZMA, ulen, 0, p);
+  if not Result then Exit;
+  p.lc := props mod 9;
+  p.lp := (props div 9) mod 5;
+  p.pb := props div 45;
+end;
+
+{ UPX's 2-byte LZMA header, read: False if it is not one }
+function LzmaHeaderProps(b0, b1: Byte; out props: Integer): Boolean;
+var lc, lp, pb: Integer;
+begin
+  lc := b1 and 15; lp := b1 shr 4; pb := b0 and 7;
+  Result := (lc <= 8) and (lp <= 4) and (pb <= 4) and ((b0 shr 3) = lc + lp);
+  props := pb * 45 + lp * 9 + lc;
+end;
+
+function UpxRecipeValid(method, level, props: Integer): Boolean;
+begin
+  Result := (level >= 1) and (level <= 10) and
+    (((method >= UPX_M_NRV2B_LE32) and (method <= UPX_M_NRV2E_LE16)) or
+     ((method = UPX_M_LZMA) and (props >= 0) and (props < 225)));
+end;
+
+function UpxPack(method, level, props: Integer; plain: PByte; ulen: SizeUInt; out outb: TBytes): Boolean;
+var fam, bb: Integer; n: SizeUInt; p: TLzmaParams; b0, b1: Byte;
+begin
+  outb := nil;
+  Result := False;
+  if not UpxRecipeValid(method, level, props) or (ulen = 0) then Exit;
+  if method = UPX_M_LZMA then begin
+    if not LzmaParamsFor(level, props, ulen, p) then Exit;
+    SetLength(outb, LzmaBound(ulen) + 2);
+    LzmaUpxHeader(p.lc, p.lp, p.pb, b0, b1);
+    outb[0] := b0; outb[1] := b1;
+    if LzmaEncodeRaw(plain, ulen, p.lc, p.lp, p.pb, p.dictSize, p.fastMode, p.numFastBytes,
+                     @outb[2], Length(outb) - 2, n) <> LZMA_OK then Exit;
+    SetLength(outb, n + 2);
+  end else begin
+    UpxMethodToNrv(method, fam, bb);
+    SetLength(outb, NrvBound(ulen));
+    if NrvCompress(fam, bb, level, NrvUpxMaxOffset(level), NRV_NO_LIMIT, plain, ulen, PByte(outb), n) <> NRV_OK then Exit;
+    SetLength(outb, n);
+  end;
+  Result := True;
+end;
+
+{ Decodes the LZMA stream at a[pos..pos+clen) (UPX header included) into
+  ulen bytes; it has to take exactly its bytes. }
+function LzmaStreamDecodes(const a: TBytes; pos, clen, ulen: SizeInt; dst: PByte; out props: Integer): Boolean;
+var cons, prod: SizeUInt;
+begin
+  Result := False;
+  if (clen < 3) or not LzmaHeaderProps(a[pos], a[pos + 1], props) then Exit;
+  if a[pos + 2] <> 0 then Exit;
+  if LzmaDecodeRaw(@a[pos + 2], clen - 2, props mod 9, (props div 9) mod 5, props div 45,
+                   dst, ulen, cons, prod) <> LZMA_OK then Exit;
+  Result := (prod = SizeUInt(ulen)) and (cons = SizeUInt(clen - 2));
+end;
+
 type
   TCand = record
     Pos, CLen, ULen: SizeInt;
@@ -170,13 +241,34 @@ function TryCand(const a: TBytes; const c: TCand; const order: TBytes; out s: TU
 var
   got: SizeUInt;
   re: TBytes;
-  i: Integer;
+  i, j: Integer;
+  lp, lq: TLzmaParams;
+  dup: Boolean;
 begin
   Result := False;
   s := Default(TUpxStream);
   s.Pos := c.Pos; s.CLen := c.CLen; s.ULen := c.ULen; s.Method := c.Method;
-  UpxMethodToNrv(c.Method, s.Fam, s.BB);
   SetLength(s.Plain, c.ULen);
+  if c.Method = UPX_M_LZMA then begin
+    if not LzmaStreamDecodes(a, c.Pos, c.CLen, c.ULen, PByte(s.Plain), s.Props) then Exit;
+    for i := 0 to High(order) do begin
+      { levels with the same parameters give the same bytes: try each once }
+      if not LzmaParamsFor(order[i], s.Props, c.ULen, lp) then Continue;
+      dup := False;
+      for j := 0 to i - 1 do
+        if LzmaParamsFor(order[j], s.Props, c.ULen, lq) and (lq.dictSize = lp.dictSize) and
+           (lq.fastMode = lp.fastMode) and (lq.numFastBytes = lp.numFastBytes) then dup := True;
+      if dup then Continue;
+      if LzmaEncodeMatch(PByte(s.Plain), c.ULen, lp.lc, lp.lp, lp.pb, lp.dictSize, lp.fastMode,
+                         lp.numFastBytes, @a[c.Pos + 2], c.CLen - 2) = LZMA_OK then begin
+        s.Level := order[i];
+        Exit(True);
+      end;
+    end;
+    s.Plain := nil;
+    Exit;
+  end;
+  UpxMethodToNrv(c.Method, s.Fam, s.BB);
   if NrvDecode(s.Fam, s.BB, @a[c.Pos], c.CLen, PByte(s.Plain), c.ULen, got) <> NRV_OK then Exit;
   if got <> SizeUInt(c.ULen) then Exit;
   re := nil;
@@ -205,7 +297,7 @@ var
   c: TCand;
   s: TUpxStream;
   probe: TBytes;
-  fam, bb: Integer;
+  fam, bb, props: Integer;
   got: SizeUInt;
   last: SizeInt;
 
@@ -224,7 +316,8 @@ begin
   order := LevelOrder(hs);
   { from the headers }
   for i := 0 to High(hs) do
-    if (hs[i].Method >= UPX_M_NRV2B_LE32) and (hs[i].Method <= UPX_M_NRV2E_LE16) then begin
+    if ((hs[i].Method >= UPX_M_NRV2B_LE32) and (hs[i].Method <= UPX_M_NRV2E_LE16)) or
+       (hs[i].Method = UPX_M_LZMA) then begin
       p := FindByAdler(a, hs[i].CLen, hs[i].CAdler);
       if p >= 0 then Add(p, hs[i].CLen, hs[i].ULen, hs[i].Method);
     end;
@@ -233,14 +326,20 @@ begin
   probe := nil;
   for p := 0 to Length(a) - 13 do begin
     m := a[p + 8];
-    if (m < UPX_M_NRV2B_LE32) or (m > UPX_M_NRV2E_LE16) then Continue;
+    if ((m < UPX_M_NRV2B_LE32) or (m > UPX_M_NRV2E_LE16)) and (m <> UPX_M_LZMA) then Continue;
     su := Le32(a, p); sc := Le32(a, p + 4);
     if (sc = 0) or (sc >= su) or (su > 256 * 1024 * 1024) then Continue;
     if QWord(p) + 12 + sc > QWord(Length(a)) then Continue;
-    UpxMethodToNrv(m, fam, bb);
-    if Length(probe) < SizeInt(su) then SetLength(probe, su);
-    if NrvDecode(fam, bb, @a[p + 12], sc, PByte(probe), su, got) <> NRV_OK then Continue;
-    if got <> su then Continue;
+    if m = UPX_M_LZMA then begin
+      if (sc < 3) or not LzmaHeaderProps(a[p + 12], a[p + 13], props) or (a[p + 14] <> 0) then Continue;
+      if Length(probe) < SizeInt(su) then SetLength(probe, su);
+      if not LzmaStreamDecodes(a, p + 12, sc, su, PByte(probe), props) then Continue;
+    end else begin
+      UpxMethodToNrv(m, fam, bb);
+      if Length(probe) < SizeInt(su) then SetLength(probe, su);
+      if NrvDecode(fam, bb, @a[p + 12], sc, PByte(probe), su, got) <> NRV_OK then Continue;
+      if got <> su then Continue;
+    end;
     Add(p + 12, sc, su, m);
   end;
   probe := nil;
