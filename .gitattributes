@@ -1,0 +1,8 @@
+* text=auto eol=lf
+# test samples and .pea files are bytes: never convert their line ends
+tests/samples/** binary
+*.gz binary
+*.zip binary
+*.zlib binary
+*.pea binary
+*.bat text eol=crlf
