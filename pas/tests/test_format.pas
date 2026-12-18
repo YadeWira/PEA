@@ -38,7 +38,7 @@ begin
   r := Unpack(c, QWord(Length(a)), back, h);
   Check(r.Ok, what + ': unpack');
   Check(Same(back, a), what + ': same bytes');
-  Check(Same(PdaDecode(c), a), what + ': PdaDecode');
+  Check(Same(PeaDecode(c), a), what + ': PeaDecode');
 end;
 
 procedure Damaged;

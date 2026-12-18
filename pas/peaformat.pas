@@ -34,31 +34,31 @@ const
 
 type
   { a damaged or foreign .pea }
-  EPdaFormat = class(Exception);
+  EPeaFormat = class(Exception);
 
   { What the coder saw. Streams: the streams the file was split into
     (0 while every file is stored whole). }
-  TPdaStats = record
+  TPeaStats = record
     Streams: SizeInt;
     StoredBytes: QWord;
   end;
 
 { The .pea bytes for a file. Does not verify: the caller decodes and
   compares before writing anything. }
-function PdaEncode(const a: TBytes; out st: TPdaStats): TBytes;
+function PeaEncode(const a: TBytes; out st: TPeaStats): TBytes;
 
-{ The original file. Raises EPdaFormat on a damaged or foreign input;
+{ The original file. Raises EPeaFormat on a damaged or foreign input;
   checks the size and the BLAKE3 stored in the header. }
-function PdaDecode(const c: TBytes): TBytes;
+function PeaDecode(const c: TBytes): TBytes;
 
-function PdaIsPda(const c: TBytes): Boolean;
+function PeaIsPea(const c: TBytes): Boolean;
 
 { What the payload decodes to, without checking the size or the BLAKE3 the
   header declares (the caller does: x --keep-corrupt keeps what does not
-  match). Raises EPdaFormat on a header it does not know, a damaged
+  match). Raises EPeaFormat on a header it does not know, a damaged
   payload, or an output that would pass cap bytes. Stored: the payload as
   it is. }
-function PdaDecodeData(const c: TBytes; cap: QWord): TBytes;
+function PeaDecodeData(const c: TBytes; cap: QWord): TBytes;
 
 implementation
 
@@ -75,16 +75,16 @@ begin
   for i := 7 downto 0 do Result := (Result shl 8) or b[p + i];
 end;
 
-function PdaIsPda(const c: TBytes): Boolean;
+function PeaIsPea(const c: TBytes): Boolean;
 begin
   Result := (Length(c) >= PEA_HEADER) and (c[0] = PEA_MAGIC[0]) and (c[1] = PEA_MAGIC[1]) and
             (c[2] = PEA_MAGIC[2]) and (c[3] = PEA_MAGIC[3]);
 end;
 
-function PdaEncode(const a: TBytes; out st: TPdaStats): TBytes;
+function PeaEncode(const a: TBytes; out st: TPeaStats): TBytes;
 var h: THash16; i: Integer;
 begin
-  st := Default(TPdaStats);
+  st := Default(TPeaStats);
   h := Blake3_128(a);
   SetLength(Result, PEA_HEADER + Length(a));
   FillChar(Result[0], PEA_HEADER, 0);
@@ -97,30 +97,30 @@ begin
   st.StoredBytes := QWord(Length(a));
 end;
 
-function PdaDecodeData(const c: TBytes; cap: QWord): TBytes;
+function PeaDecodeData(const c: TBytes; cap: QWord): TBytes;
 begin
-  if not PdaIsPda(c) then raise EPdaFormat.Create('not a .pea file');
+  if not PeaIsPea(c) then raise EPeaFormat.Create('not a .pea file');
   if c[4] <> PEA_FORMAT then
-    raise EPdaFormat.Create('a .pea of format ' + IntToStr(c[4]) + ', which this version does not read (it reads ' +
+    raise EPeaFormat.Create('a .pea of format ' + IntToStr(c[4]) + ', which this version does not read (it reads ' +
                             IntToStr(PEA_FORMAT) + ')');
   if (c[5] and PEA_FLAG_STORED) = 0 then
-    raise EPdaFormat.Create('a coded .pea, which this version does not read (it only stores)');
-  if (c[5] and not PEA_FLAG_STORED) <> 0 then raise EPdaFormat.Create('damaged header (flags)');
-  if QWord(Length(c) - PEA_HEADER) > cap then raise EPdaFormat.Create('damaged: longer than its declared size');
+    raise EPeaFormat.Create('a coded .pea, which this version does not read (it only stores)');
+  if (c[5] and not PEA_FLAG_STORED) <> 0 then raise EPeaFormat.Create('damaged header (flags)');
+  if QWord(Length(c) - PEA_HEADER) > cap then raise EPeaFormat.Create('damaged: longer than its declared size');
   Result := Copy(c, PEA_HEADER, Length(c) - PEA_HEADER);
 end;
 
-function PdaDecode(const c: TBytes): TBytes;
+function PeaDecode(const c: TBytes): TBytes;
 var size: QWord; h, actual: THash16; i: Integer;
 begin
-  if not PdaIsPda(c) then raise EPdaFormat.Create('not a .pea file');
+  if not PeaIsPea(c) then raise EPeaFormat.Create('not a .pea file');
   size := Rd64(c, 6);
   for i := 0 to 15 do h[i] := c[14 + i];
-  Result := PdaDecodeData(c, size);
-  if QWord(Length(Result)) <> size then raise EPdaFormat.Create('damaged: the size differs from the declared one');
+  Result := PeaDecodeData(c, size);
+  if QWord(Length(Result)) <> size then raise EPeaFormat.Create('damaged: the size differs from the declared one');
   actual := Blake3_128(Result);
   if not CompareMem(@actual[0], @h[0], SizeOf(THash16)) then
-    raise EPdaFormat.Create('damaged: the BLAKE3-128 differs from the declared one');
+    raise EPeaFormat.Create('damaged: the BLAKE3-128 differs from the declared one');
 end;
 
 end.

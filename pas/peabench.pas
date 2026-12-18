@@ -71,7 +71,7 @@ end;
 function RunBench(files: TStrings; runs, threads: Integer): Integer;
 var k, run: Integer; d, pea, back: TBytes; r: TPackResult; h: THash16; msg, tmp, path: string;
     t0, best, bestNv, bestX, bestW, tw: Double; st, stBest, stX, stXBest: TStageTimes;
-    totalIn, totalInA: Int64; totalA, totalNv, totalX: Double; fr: TFsResult; o: TOutcome; isPda: Boolean;
+    totalIn, totalInA: Int64; totalA, totalNv, totalX: Double; fr: TFsResult; o: TOutcome; isPea: Boolean;
     fails: Integer;
 begin
   Result := 0;
@@ -92,10 +92,10 @@ begin
       if not ReadFile(files[k], d, msg) then begin
         Writeln(StdErr, 'pea: ', files[k], ': ', msg); Inc(fails); Continue;
       end;
-      isPda := PdaIsPda(d);
+      isPea := PeaIsPea(d);
       best := -1; bestNv := -1; bestX := -1; bestW := -1;
       stBest := Default(TStageTimes); stXBest := Default(TStageTimes);
-      if isPda then pea := d
+      if isPea then pea := d
       else begin
         for run := 1 to runs do begin
           StageReset;
@@ -138,7 +138,7 @@ begin
       Write(ExtractFileName(files[k]), ': ', Length(back), ' B -> ', Length(pea), ' B');
       if Length(back) > 0 then Write(' (', DotNumber(100 * Length(pea) / Length(back), 2), '%)');
       Writeln;
-      if not isPda then begin
+      if not isPea then begin
         Writeln('  a              ', Ms(best), '  ', Rate(Length(back), best), '  (', StageText(stBest), ')');
         Writeln('  a --no-verify  ', Ms(bestNv), '  ', Rate(Length(back), bestNv));
         { as a's: flushed to the disk before the rename, unless --no-sync

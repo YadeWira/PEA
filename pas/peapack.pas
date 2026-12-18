@@ -5,7 +5,7 @@
 
   Pack: code it (today: store it, see peaformat) and, unless asked not to, decode the result and
   compare it with the input. A stream that does not come back is a bug in
-  PEA (EPdaVerify): nothing is written.
+  PEA (EPeaVerify): nothing is written.
   Unpack: read the header, refuse a declared size above the caller's cap
   before decoding anything, decode with that size as the cap, then check
   the size and the BLAKE3-128. What comes out with ukOk is the original,
@@ -22,7 +22,7 @@ uses SysUtils, peablake3, peaformat, peastage, pealimits;
 
 type
   { The header of a .pea (peaformat): what list and info show. }
-  TPdaHeader = record
+  TPeaHeader = record
     format, flags: Byte;
     origSize: QWord;
     hash: THash16;
@@ -48,23 +48,23 @@ type
       been smaller) }
     stored: Boolean;
     { Pack: what the coder saw }
-    stats: TPdaStats;
+    stats: TPeaStats;
     function Ok: Boolean;
     { the reason, in words }
     function Text: string;
   end;
 
   { the coded stream did not decode back to the input: a bug in PEA }
-  EPdaVerify = class(Exception);
+  EPeaVerify = class(Exception);
 
 { The header of c: False, and why, when it is not a .pea this version
   reads. Checks the magic, the format, the flags and that the declared size
   is one the payload can hold (MAX_EXPANSION_RATIO); not the stream. }
-function PdaOpen(const c: TBytes; out h: TPdaHeader; out why: string): Boolean;
+function PeaOpen(const c: TBytes; out h: TPeaHeader; out why: string): Boolean;
 
 { The original file -> .pea. verify: decode the result and compare it
   with the input before handing it out (pea a --no-verify: False; x checks
-  the hash in any case). Raises EPdaVerify when it does not come back. }
+  the hash in any case). Raises EPeaVerify when it does not come back. }
 function Pack(const original: TBytes; out pea: TBytes; verify: Boolean = True): TPackResult;
 
 { .pea -> the original. maxOutput: the largest original accepted. With
@@ -104,13 +104,13 @@ begin
   for i := 7 downto 0 do Result := (Result shl 8) or b[p + i];
 end;
 
-function PdaOpen(const c: TBytes; out h: TPdaHeader; out why: string): Boolean;
+function PeaOpen(const c: TBytes; out h: TPeaHeader; out why: string): Boolean;
 var i: Integer;
 begin
-  h := Default(TPdaHeader);
+  h := Default(TPeaHeader);
   why := '';
   Result := False;
-  if not PdaIsPda(c) then begin why := 'not a .pea file'; Exit; end;
+  if not PeaIsPea(c) then begin why := 'not a .pea file'; Exit; end;
   h.format := c[4];
   h.flags := c[5];
   h.origSize := Rd64(c, 6);
@@ -143,36 +143,36 @@ begin
   pea := nil;
   Result := PackFail(ukOk);
   StageEnter(stEncode);
-  pea := PdaEncode(original, Result.stats);
+  pea := PeaEncode(original, Result.stats);
   Result.stored := (pea[5] and PEA_FLAG_STORED) <> 0;
   if verify then begin
     StageEnter(stVerify);
     try
-      back := PdaDecode(pea);
+      back := PeaDecode(pea);
     except
-      on e: EPdaFormat do
-        raise EPdaVerify.Create('the coded stream does not decode back to the input: ' + e.Message);
+      on e: EPeaFormat do
+        raise EPeaVerify.Create('the coded stream does not decode back to the input: ' + e.Message);
     end;
     if not SameBytes(back, original) then
-      raise EPdaVerify.Create('the coded stream decodes to other bytes than the input');
+      raise EPeaVerify.Create('the coded stream decodes to other bytes than the input');
   end;
   StageEnter(stNone);
 end;
 
 function Unpack(const pea: TBytes; maxOutput: QWord; out original: TBytes; out expected: THash16): TPackResult;
-var h: TPdaHeader; why: string; actual: THash16;
+var h: TPeaHeader; why: string; actual: THash16;
 begin
   original := nil;
   FillChar(expected, SizeOf(expected), 0);
   Result := PackFail(ukOk);
-  if not PdaOpen(pea, h, why) then Exit(PackFail(ukFormat, why));
+  if not PeaOpen(pea, h, why) then Exit(PackFail(ukFormat, why));
   expected := h.hash;
   if h.origSize > maxOutput then Exit(PackFail(ukTooLarge));
   StageEnter(stDecode);
   try
-    original := PdaDecodeData(pea, h.origSize);
+    original := PeaDecodeData(pea, h.origSize);
   except
-    on e: EPdaFormat do begin
+    on e: EPeaFormat do begin
       StageEnter(stNone);
       original := nil;
       Exit(PackFail(ukCodec, e.Message));

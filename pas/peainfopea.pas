@@ -16,25 +16,25 @@ interface
 
 uses SysUtils, peainfo;
 
-function ProbePda(const d: TBytes): Boolean;
-procedure DescribePda(const d: TBytes; n: TInfoNode);
+function ProbePea(const d: TBytes): Boolean;
+procedure DescribePea(const d: TBytes; n: TInfoNode);
 
 implementation
 
 uses peaformat, peapack;
 
-function ProbePda(const d: TBytes): Boolean;
+function ProbePea(const d: TBytes): Boolean;
 begin
-  Result := PdaIsPda(d);
+  Result := PeaIsPea(d);
 end;
 
-procedure DescribePda(const d: TBytes; n: TInfoNode);
-var h: TPdaHeader; why, flags: string; c, st: TInfoNode; ok: Boolean;
+procedure DescribePea(const d: TBytes; n: TInfoNode);
+var h: TPeaHeader; why, flags: string; c, st: TInfoNode; ok: Boolean;
 begin
   n.Str('format', '.pea');
   n.Num('size', Length(d));
   c := n.Obj('container');
-  ok := PdaOpen(d, h, why);
+  ok := PeaOpen(d, h, why);
   c.Num('format', h.format);
   flags := '';
   if h.flags and PEA_FLAG_STORED <> 0 then flags := 'stored';
@@ -63,5 +63,5 @@ begin
 end;
 
 initialization
-  RegisterInfoProvider('pea', @ProbePda, @DescribePda);
+  RegisterInfoProvider('pea', @ProbePea, @DescribePea);
 end.

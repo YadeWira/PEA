@@ -89,7 +89,7 @@ function DescribeData(const d: TBytes; n: TInfoNode): string;
   verifies (maxOutput as x's --max-output); for anything else, whether `a`
   takes it, with which stream and what size, or stored as is, or why not.
   verify: as `a` without --no-verify (a stream that does not come back
-  raises EPdaVerify, a bug). One line of text in `line`. }
+  raises EPeaVerify, a bug). One line of text in `line`. }
 procedure DescribeAction(const d: TBytes; verify: Boolean; maxOutput: QWord; depth: TInfoDepth; n: TInfoNode;
                          out line: string);
 { A file for `pea info` and `pea report`: its name, then its structure
@@ -339,7 +339,7 @@ procedure DescribeAction(const d: TBytes; verify: Boolean; maxOutput: QWord; dep
                          out line: string);
 var pea, orig: TBytes; r: TPackResult; h: THash16;
 begin
-  if PdaIsPda(d) then begin
+  if PeaIsPea(d) then begin
     n.Str('command', 'x');
     r := Unpack(d, maxOutput, orig, h);
     n.Bool('ok', r.Ok);

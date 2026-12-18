@@ -794,7 +794,7 @@ procedure CompressOne(const f: string);
 var d, pea: TBytes; r: TPackResult; path: string;
 begin
   if not ReadWhole(f, d) then Exit;
-  if PdaIsPda(d) then begin Fail(f + ': already a .pea'); Exit; end;
+  if PeaIsPea(d) then begin Fail(f + ': already a .pea'); Exit; end;
   r := Pack(d, pea, not noVerify);
   if not r.Ok then begin Fail(f + ': ' + r.Text); Exit; end;
   path := OutputPath(f, AName(f));
@@ -839,7 +839,7 @@ procedure TestOne(const f: string);
 var d, orig: TBytes; r: TPackResult; h: THash16;
 begin
   if not ReadWhole(f, d) then Exit;
-  if not PdaIsPda(d) then begin Fail(f + ': FAILED: not a .pea file'); Exit; end;
+  if not PeaIsPea(d) then begin Fail(f + ': FAILED: not a .pea file'); Exit; end;
   r := Unpack(d, maxOutput, orig, h);
   StageEnter(stNone);
   if not r.Ok then begin Fail(f + ': FAILED: ' + r.Text); Exit; end;
@@ -879,10 +879,10 @@ begin
 end;
 
 procedure ListOne(const f: string);
-var d: TBytes; h: TPdaHeader; why, hex, ratio: string;
+var d: TBytes; h: TPeaHeader; why, hex, ratio: string;
 begin
   if not ReadWhole(f, d) then Exit;
-  if not PdaOpen(d, h, why) then begin Fail(f + ': ' + why); Exit; end;
+  if not PeaOpen(d, h, why) then begin Fail(f + ': ' + why); Exit; end;
   hex := HexBytes(h.hash);
   JobNode.Num('original_size', h.origSize);
   JobNode.Num('pea_size', Length(d));
