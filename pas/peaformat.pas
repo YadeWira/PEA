@@ -12,9 +12,9 @@
         30     -  payload
 
   Stored (flag 1): the payload is the original. Coded (flag 0): the
-  payload is peacodec's, the file cut into segments, UPX streams kept
-  unpacked with their recipe. A file with no stream PEA rebuilds is
-  stored. }
+  payload is peacodec's: the file cut into segments, UPX streams kept
+  unpacked with their recipe, and all of it through the model. When that
+  is not smaller than the file, the file is stored. }
 unit peaformat;
 
 {$I pea.inc}
@@ -87,6 +87,8 @@ begin
   st := Default(TPeaStats);
   h := Blake3_128(a);
   payload := CodecEncode(a, cst);
+  { the model does not always win (data already compressed, tiny files) }
+  if Length(payload) >= Length(a) then payload := nil;
   if payload = nil then begin
     SetLength(Result, PEA_HEADER + Length(a));
     if Length(a) > 0 then Move(a[0], Result[PEA_HEADER], Length(a));

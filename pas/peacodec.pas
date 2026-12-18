@@ -9,7 +9,10 @@
       kind 0: varint length
       kind 1: byte UPX method (2..10), byte level (1..10),
               varint packed length, varint unpacked length
-    then each segment's data, in order: the bytes, or the unpacked bytes
+    byte    model: 1 = E8/E9 transform, then peacm
+    varint  data length
+    then the data through the model: each segment's data, in order, the
+    bytes or the unpacked bytes
   The stream is rebuilt with NrvCompress(method's family and width, level,
   UPX's max_offset for that level) and has to come out at its packed
   length: anything else is a damaged .pea.
@@ -23,7 +26,7 @@ unit peacodec;
 
 interface
 
-uses SysUtils, peanrv, peaupx;
+uses SysUtils, peanrv, peaupx, peacm;
 
 type
   ECodec = class(Exception);
@@ -33,7 +36,8 @@ type
     PackedBytes, PlainBytes: QWord;
   end;
 
-{ The coded payload of a, or nil when a has no stream PEA rebuilds. }
+{ The coded payload of a: its UPX streams unpacked (if any), and all of
+  it through the model. }
 function CodecEncode(const a: TBytes; out st: TCodecStats): TBytes;
 
 { The file a coded payload gives; at most cap bytes. Raises ECodec. }
@@ -44,6 +48,7 @@ implementation
 const
   SEG_RAW = 0;
   SEG_NRV = 1;
+  MODEL_CM = 1;
 
 type
   TByteBuf = record
@@ -81,7 +86,8 @@ end;
 function CodecEncode(const a: TBytes; out st: TCodecStats): TBytes;
 var
   ss: TUpxStreams;
-  b: TByteBuf;
+  b, data: TByteBuf;
+  cm: TBytes;
   i: SizeInt;
   pos: SizeInt;
   nseg: SizeInt;
@@ -89,8 +95,8 @@ begin
   st := Default(TCodecStats);
   Result := nil;
   ss := UpxFindStreams(a);
-  if Length(ss) = 0 then Exit;
   b.d := nil; b.n := 0;
+  data.d := nil; data.n := 0;
   { the segment table }
   nseg := 0; pos := 0;
   for i := 0 to High(ss) do begin
@@ -115,14 +121,21 @@ begin
   { the data }
   pos := 0;
   for i := 0 to High(ss) do begin
-    if ss[i].Pos > pos then b.PutBytes(a, pos, ss[i].Pos - pos);
-    b.PutBytes(ss[i].Plain, 0, ss[i].ULen);
+    if ss[i].Pos > pos then data.PutBytes(a, pos, ss[i].Pos - pos);
+    data.PutBytes(ss[i].Plain, 0, ss[i].ULen);
     pos := ss[i].Pos + ss[i].CLen;
     Inc(st.Streams);
     Inc(st.PackedBytes, ss[i].CLen);
     Inc(st.PlainBytes, ss[i].ULen);
   end;
-  if pos < Length(a) then b.PutBytes(a, pos, Length(a) - pos);
+  if pos < Length(a) then data.PutBytes(a, pos, Length(a) - pos);
+  b.Put(MODEL_CM);
+  b.PutVar(data.n);
+  if data.n > 0 then begin
+    E8E9Encode(data.d, 0, data.n);
+    cm := CmCompress(data.d, 0, data.n);
+    b.PutBytes(cm, 0, Length(cm));
+  end;
   SetLength(b.d, b.n);
   Result := b.d;
 end;
@@ -141,8 +154,10 @@ var
   total: QWord;
   o: SizeInt;
   fam, bb: Integer;
-  re: TBytes;
+  re, data: TBytes;
   n: SizeUInt;
+  dlen, dsum: QWord;
+  dp: SizeInt;
 
   function Get: Byte;
   begin
@@ -196,26 +211,32 @@ begin
       raise ECodec.Create('damaged: longer than its declared size');
     Inc(total, segs[i].CLen);
   end;
+  if Get <> MODEL_CM then raise ECodec.Create('damaged: an unknown model');
+  dlen := GetVar;
+  dsum := 0;
+  for i := 0 to nseg - 1 do Inc(dsum, segs[i].ULen);
+  if (dlen <> dsum) or (dlen > cap * 64 + 1024 * 1024) then raise ECodec.Create('damaged: the data length');
+  data := CmDecompress(c, p, Length(c) - p, dlen);
+  E8E9Decode(data, 0, dlen);
   Result := nil;
   SetLength(Result, total);
   o := 0;
+  dp := 0;
   re := nil;
   for i := 0 to nseg - 1 do begin
-    if segs[i].ULen > QWord(Length(c) - p) then raise ECodec.Create('damaged: the payload ends early');
     if segs[i].Kind = SEG_RAW then begin
-      if segs[i].ULen > 0 then Move(c[p], Result[o], segs[i].ULen);
+      if segs[i].ULen > 0 then Move(data[dp], Result[o], segs[i].ULen);
     end else begin
       UpxMethodToNrv(segs[i].Method, fam, bb);
       SetLength(re, NrvBound(segs[i].ULen));
       if (NrvCompress(fam, bb, segs[i].Level, NrvUpxMaxOffset(segs[i].Level), NRV_NO_LIMIT,
-                      @c[p], segs[i].ULen, PByte(re), n) <> NRV_OK) or (n <> segs[i].CLen) then
+                      @data[dp], segs[i].ULen, PByte(re), n) <> NRV_OK) or (n <> segs[i].CLen) then
         raise ECodec.Create('damaged: a stream does not pack to its size');
       if n > 0 then Move(re[0], Result[o], n);
     end;
-    Inc(p, segs[i].ULen);
+    Inc(dp, segs[i].ULen);
     Inc(o, segs[i].CLen);
   end;
-  if p <> Length(c) then raise ECodec.Create('damaged: bytes after the payload');
 end;
 
 end.

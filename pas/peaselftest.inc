@@ -680,10 +680,10 @@ const
   SELFTEST_COUNT = 2;
   SELFTEST_NAMES: array[0..SELFTEST_COUNT - 1] of string = ('plain.txt', 'code.bin');
   { the .pea of each: its size and BLAKE3-128 }
-  SELFTEST_PEA_SIZE: array[0..SELFTEST_COUNT - 1] of SizeInt = (7443, 6031);
+  SELFTEST_PEA_SIZE: array[0..SELFTEST_COUNT - 1] of SizeInt = (1033, 2078);
   SELFTEST_PEA_HASH: array[0..SELFTEST_COUNT - 1, 0..15] of Byte = (
-    ($1E, $1F, $34, $FB, $7B, $BE, $0D, $C6, $9D, $F7, $A2, $7B, $7A, $1B, $B6, $27),
-    ($8F, $40, $2E, $CE, $DB, $D9, $20, $8F, $B3, $05, $1E, $EA, $CE, $FC, $CC, $1B)
+    ($45, $8D, $FC, $C3, $94, $CF, $E7, $90, $D9, $38, $EC, $CE, $FE, $50, $83, $D4),
+    ($7D, $54, $0D, $33, $25, $D1, $D7, $C0, $29, $24, $96, $8D, $A3, $5C, $E8, $9E)
   );
 
 { sample k, and the BLAKE3-128 its .pea has to have }

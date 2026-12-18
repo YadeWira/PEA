@@ -1,0 +1,485 @@
+{ peacm - PEA's model for the bytes of an executable: a binary context
+  mixing compressor with a carryless arithmetic coder.
+
+  Integer arithmetic only, so a stream is the same bytes on every platform
+  and with every compiler setting.
+
+  Per bit, predictions from:
+    - order 0 and 1 (direct tables), orders 2, 3, 4, 6 (hashed tables);
+    - two sparse contexts and an x86 one (the last opcode-like byte with
+      the position since it), which help on machine code;
+    - a match model: the longest earlier occurrence of the last 6 bytes,
+      and the bit that followed it;
+  mixed by a small neural network whose weights are chosen by the bits
+  of the byte seen so far, then refined by two APM stages.
+
+  Each counter is a probability in 22 bits with a hit count in 10: it
+  adapts fast while young (2/3, 2/5, ...) and then at about 1/limit; the
+  hashed contexts adapt fastest (executables change a lot from one part
+  to the next).
+
+  SPDX-License-Identifier: MIT }
+unit peacm;
+
+{$mode objfpc}{$H+}{$pointermath on}{$R-}{$Q-}
+
+interface
+
+uses SysUtils;
+
+{ The CM stream of src[first..first+len). }
+function CmCompress(const src: TBytes; first, len: SizeInt): TBytes;
+
+{ outLen bytes from the CM stream c[first..first+clen). Past its end the
+  stream reads as zeros: a damaged stream gives other bytes, never a fault;
+  the layer above checks size and hash. }
+function CmDecompress(const c: TBytes; first, clen: SizeInt; outLen: SizeInt): TBytes;
+
+{ The E8/E9 transform for x86 code: in each E8 or E9 followed by a 32-bit
+  displacement whose top byte is 00 or FF, the low 24 bits become an
+  absolute address (displacement + position). Forward reverses Backward. }
+procedure E8E9Encode(var b: TBytes; first, len: SizeInt);
+procedure E8E9Decode(var b: TBytes; first, len: SizeInt);
+
+implementation
+
+{ ------------------------------------------------------------ squash/stretch }
+
+const
+  SQ: array[0..32] of Integer = (1, 2, 3, 6, 10, 16, 27, 45, 73, 120, 194, 310, 488, 747, 1101,
+    1546, 2047, 2549, 2994, 3348, 3607, 3785, 3901, 3975, 4022, 4050, 4068, 4079, 4085, 4089,
+    4092, 4093, 4094);
+
+var
+  StretchTab: array[0..4095] of SmallInt;
+
+{ ln(p / (1 - p)) to probability: d in -2047..2047 -> p in 0..4095 }
+function Squash(d: Integer): Integer; inline;
+var w: Integer;
+begin
+  if d > 2047 then Exit(4095);
+  if d < -2047 then Exit(0);
+  d := d + 2048;         { 1..4095: the same low 7 bits, no signed shift }
+  w := d and 127;
+  d := d shr 7;
+  Result := (SQ[d] * (128 - w) + SQ[d + 1] * w + 64) shr 7;
+end;
+
+function Stretch(p: Integer): Integer; inline;
+begin
+  Result := StretchTab[p];
+end;
+
+procedure InitTables;
+var x, y, pi: Integer;
+begin
+  pi := 0;
+  for x := -2047 to 2047 do begin
+    y := Squash(x);
+    while pi <= y do begin
+      StretchTab[pi] := x;
+      Inc(pi);
+    end;
+  end;
+  while pi < 4096 do begin
+    StretchTab[pi] := 2047;
+    Inc(pi);
+  end;
+end;
+
+{ --------------------------------------------------------------- counters }
+
+var
+  DT: array[0..1023] of Integer;   { 16384 / (n + n + 3) }
+
+type
+  { probability in the top 22 bits, count in the low 10 }
+  PCounter = ^LongWord;
+
+function CounterP(c: LongWord): Integer; inline;
+begin
+  Result := c shr 20;   { 12 bits }
+end;
+
+{ Step by step on purpose: FPC 3.2 miscomputes this as one expression that
+  mixes the LongWord, a negative Int64 and the 32-bit mask. }
+procedure CounterUpdate(var c: LongWord; y, limit: Integer); inline;
+var n: Integer; p, delta, v: Int64;
+begin
+  n := c and 1023;
+  p := c shr 10;
+  if n < limit then Inc(c);
+  delta := ((Int64(y) shl 22) - p) div 8;
+  delta := delta * DT[n];
+  delta := delta and (not Int64(1023));
+  v := c;
+  v := v + delta;
+  c := LongWord(v);
+end;
+
+{ ------------------------------------------------------------------ model }
+
+const
+  NIN = 12;                    { mixer inputs }
+  HBITS = 22;                  { hashed tables: 2^22 counters each, in buckets of 16 }
+  HMASKV = (1 shl HBITS) - 1;
+  NHASH = 7;                   { orders 2, 3, 4, 6, sparse 1, sparse 2, x86 }
+  MMBITS = 20;                 { match model hash table }
+  MINLEN = 6;
+  LR = 7;                      { mixer learning rate (shift) }
+
+type
+  TModel = record
+    c0: LongWord;              { 1 + the bits of the current byte so far }
+    c4: LongWord;              { the last 4 bytes }
+    c8: LongWord;              { the 4 before them }
+    bitPos: Integer;
+    hist: TBytes;              { the bytes coded so far }
+    pos: SizeInt;
+    { tables }
+    t0: array of LongWord;     { order 0: 256 }
+    t1: array of LongWord;     { order 1: 65536 }
+    th: array of LongWord;     { hashed: NHASH * 2^HBITS }
+    hh: array[0..NHASH - 1] of LongWord;   { this byte's context hashes }
+    bk: array[0..NHASH - 1] of SizeInt;    { this nibble's bucket in each table }
+    idx: array[0..NHASH + 1] of PCounter;  { the counters used for this bit }
+    { x86 context }
+    lastOp: Byte;
+    opDist: Integer;
+    { match model }
+    mmTab: array of LongWord;
+    mmPtr: SizeInt;
+    mmLen: Integer;
+    mmBit: Integer;
+    mmSM: array of LongWord;   { by (length bucket, expected bit) }
+    mmIdx: Integer;
+    { mixer }
+    w: array of Integer;       { 256 sets of NIN weights }
+    x: array[0..NIN - 1] of Integer;
+    wSet: Integer;
+    pr0: Integer;              { mixer output }
+    { APMs }
+    a1, a2: array of Word;
+    a1i, a2i: Integer;
+    pr: Integer;               { final, 12 bits }
+  end;
+
+procedure ModelInit(var m: TModel; size: SizeInt);
+var i: Integer;
+begin
+  m := Default(TModel);
+  m.c0 := 1;
+  SetLength(m.hist, size + 8);
+  SetLength(m.t0, 256 * 1);
+  SetLength(m.t1, 65536);
+  SetLength(m.th, NHASH shl HBITS);
+  for i := 0 to High(m.t0) do m.t0[i] := LongWord(1) shl 31;
+  for i := 0 to High(m.t1) do m.t1[i] := LongWord(1) shl 31;
+  for i := 0 to High(m.th) do m.th[i] := LongWord(1) shl 31;
+  SetLength(m.mmTab, 1 shl MMBITS);
+  SetLength(m.mmSM, 64 * 2);
+  for i := 0 to High(m.mmSM) do m.mmSM[i] := LongWord(1) shl 31;
+  SetLength(m.w, 256 * NIN);
+  for i := 0 to High(m.w) do m.w[i] := 1 shl 14;
+  SetLength(m.a1, 256 * 33);
+  SetLength(m.a2, 65536 * 33);
+  for i := 0 to 256 * 33 - 1 do m.a1[i] := Squash(((i mod 33) - 16) * 128) * 16;
+  for i := 0 to 65536 * 33 - 1 do m.a2[i] := Squash(((i mod 33) - 16) * 128) * 16;
+  m.pr := 2048;
+end;
+
+function Min(a, b: Integer): Integer; inline;
+begin
+  if a < b then Result := a else Result := b;
+end;
+
+function Hash(a, b: LongWord): LongWord; inline;
+begin
+  { a is a seed or an earlier hash: mixed in after the multiply, so that
+    constant seeds fold without overflow }
+  Result := (b * LongWord($85EBCA77)) xor (a + LongWord($9E3779B1));
+  Result := Result xor (Result shr 15);
+  Result := Result * LongWord($C2B2AE3D);
+  Result := Result xor (Result shr 13);
+end;
+
+{ at a byte boundary: the context hashes for the next byte }
+procedure ModelByteContexts(var m: TModel);
+begin
+  m.hh[0] := Hash(1, m.c4 and $FFFF);
+  m.hh[1] := Hash(2, m.c4 and $FFFFFF);
+  m.hh[2] := Hash(3, m.c4);
+  m.hh[3] := Hash(Hash(4, m.c4), m.c8 and $FFFF);
+  m.hh[4] := Hash(5, m.c4 and $FFFF00);         { sparse: bytes 2 and 3 back }
+  m.hh[5] := Hash(6, m.c4 and $FF00FF00);       { sparse: bytes 2 and 4 back }
+  m.hh[6] := Hash(7, LongWord(m.lastOp) or (LongWord(Min(m.opDist, 15)) shl 8) or ((m.c4 and $FF) shl 16));
+end;
+
+procedure ApmIndex(const t: array of Word; ctx, pr: Integer; out idx: Integer; out p: Integer);
+var s, lo, wgt: Integer;
+begin
+  s := Stretch(pr) + 2048;   { 0..4095 }
+  lo := s shr 7;             { 0..31 }
+  wgt := s and 127;
+  idx := ctx * 33 + lo;
+  p := (t[idx] * (128 - wgt) + t[idx + 1] * wgt) shr 11;
+  if wgt >= 64 then Inc(idx);
+end;
+
+procedure ApmUpdate(var t: array of Word; idx, y: Integer); inline;
+var g: Integer;
+begin
+  g := y * 65535;
+  t[idx] := t[idx] + ((g - t[idx]) div 128);
+end;
+
+{ at bit 0 and bit 4: each table's bucket for this nibble. The bucket's
+  first word is a check of the context; a bucket that holds another
+  context is taken over, its counters reset. }
+procedure ModelBuckets(var m: TModel);
+var i, k: Integer; h, chk: LongWord; b: SizeInt;
+begin
+  for i := 0 to NHASH - 1 do begin
+    if m.bitPos = 0 then h := m.hh[i] else h := Hash(m.hh[i], m.c0);
+    chk := (h shr 8) or 1;
+    b := (SizeInt(i) shl HBITS) + SizeInt((h and (HMASKV shr 4)) shl 4);
+    if m.th[b] <> chk then begin
+      m.th[b] := chk;
+      for k := 1 to 15 do m.th[b + k] := LongWord(1) shl 31;
+    end;
+    m.bk[i] := b;
+  end;
+end;
+
+function ModelPredict(var m: TModel): Integer;
+var
+  i, j, s, p1, p2, expected, lb: Integer;
+  dot: Int64;
+  wbase: Integer;
+  c0: LongWord;
+begin
+  c0 := m.c0;
+  if (m.bitPos = 0) or (m.bitPos = 4) then ModelBuckets(m);
+  { counters for this bit }
+  m.idx[0] := @m.t0[c0];
+  m.idx[1] := @m.t1[(c0 or ((m.c4 and $FF) shl 8)) and $FFFF];
+  if m.bitPos < 4 then j := c0
+  else j := (c0 and ((1 shl (m.bitPos - 4)) - 1)) or (1 shl (m.bitPos - 4));
+  for i := 0 to NHASH - 1 do
+    m.idx[2 + i] := @m.th[m.bk[i] + j];
+  for i := 0 to NHASH + 1 do
+    m.x[i] := Stretch(CounterP(m.idx[i]^));
+  { match model }
+  if m.mmLen > 0 then begin
+    expected := (m.hist[m.mmPtr] shr (7 - m.bitPos)) and 1;
+    m.mmBit := expected;
+    if m.mmLen < 16 then lb := m.mmLen else if m.mmLen < 64 then lb := 16 + (m.mmLen - 16) div 4 else lb := 28 + Min((m.mmLen - 64) div 32, 31 - 28);
+    m.mmIdx := lb * 2 + expected;
+    m.x[NHASH + 2] := Stretch(CounterP(m.mmSM[m.mmIdx]));
+  end else begin
+    m.mmIdx := -1;
+    m.x[NHASH + 2] := 0;
+  end;
+  m.x[NIN - 1] := 256;   { bias }
+  { mix }
+  m.wSet := c0;
+  wbase := m.wSet * NIN;
+  dot := 0;
+  for i := 0 to NIN - 1 do Inc(dot, Int64(m.x[i]) * m.w[wbase + i]);
+  dot := dot div 65536;
+  if dot > 2047 then dot := 2047 else if dot < -2047 then dot := -2047;
+  s := dot;
+  if s > 2047 then s := 2047 else if s < -2047 then s := -2047;
+  m.pr0 := Squash(s);
+  { APMs }
+  ApmIndex(m.a1, c0, m.pr0, m.a1i, p1);
+  ApmIndex(m.a2, (c0 or ((m.c4 and $FF) shl 8)) and $FFFF, m.pr0, m.a2i, p2);
+  m.pr := (m.pr0 + p1 + 2 * p2 + 2) shr 2;
+  if m.pr < 1 then m.pr := 1 else if m.pr > 4094 then m.pr := 4094;
+  Result := m.pr;
+end;
+
+procedure ModelUpdate(var m: TModel; y: Integer);
+var
+  i, err, wbase: Integer;
+  b: Byte;
+  h: LongWord;
+  cand: SizeInt;
+begin
+  { counters }
+  CounterUpdate(m.idx[0]^, y, 60);
+  CounterUpdate(m.idx[1]^, y, 250);
+  for i := 2 to NHASH + 1 do CounterUpdate(m.idx[i]^, y, 4);
+  if m.mmIdx >= 0 then CounterUpdate(m.mmSM[m.mmIdx], y, 1000);
+  { mixer }
+  err := ((y shl 12) - m.pr0) * LR;
+  wbase := m.wSet * NIN;
+  for i := 0 to NIN - 1 do begin
+    Inc(m.w[wbase + i], (m.x[i] * err) div 16384);
+    if m.w[wbase + i] > 1 shl 22 then m.w[wbase + i] := 1 shl 22
+    else if m.w[wbase + i] < -(1 shl 22) then m.w[wbase + i] := -(1 shl 22);
+  end;
+  ApmUpdate(m.a1, m.a1i, y);
+  ApmUpdate(m.a2, m.a2i, y);
+  { the match ends at the first wrong bit }
+  if (m.mmLen > 0) and (m.mmBit <> y) then m.mmLen := 0;
+  { next bit }
+  m.c0 := (m.c0 shl 1) or LongWord(y);
+  Inc(m.bitPos);
+  if m.bitPos = 8 then begin
+    b := Byte(m.c0);
+    m.hist[m.pos] := b;
+    Inc(m.pos);
+    m.c8 := (m.c8 shl 8) or (m.c4 shr 24);
+    m.c4 := (m.c4 shl 8) or b;
+    m.c0 := 1;
+    m.bitPos := 0;
+    { x86: E8/E9/0F/FF-like bytes start an instruction worth remembering }
+    if (b = $E8) or (b = $E9) or (b = $0F) or (b = $FF) or (b = $8B) or (b = $89) or (b = $83) or (b = $C7) or (b = $48) then begin
+      m.lastOp := b; m.opDist := 0;
+    end else
+      Inc(m.opDist);
+    { match model: follow the match, or look up a new one }
+    if m.mmLen > 0 then begin
+      Inc(m.mmLen);
+      Inc(m.mmPtr);
+    end;
+    if m.pos >= MINLEN then begin
+      h := Hash(m.c4, m.c8 and $FFFF) shr (32 - MMBITS);
+      if m.mmLen = 0 then begin
+        cand := m.mmTab[h];
+        if (cand > 0) and (cand < m.pos) then begin
+          { count how far back it matches }
+          i := 0;
+          while (i < 32) and (cand - 1 - i >= 0) and (m.hist[cand - 1 - i] = m.hist[m.pos - 1 - i]) do Inc(i);
+          if i >= MINLEN then begin
+            m.mmLen := i;
+            m.mmPtr := cand;
+          end;
+        end;
+      end;
+      m.mmTab[h] := LongWord(m.pos);
+    end;
+    ModelByteContexts(m);
+  end;
+end;
+
+{ ------------------------------------------------------- arithmetic coder }
+
+function CmCompress(const src: TBytes; first, len: SizeInt): TBytes;
+var
+  m: TModel;
+  x1, x2, xmid: LongWord;
+  outb: TBytes;
+  n: SizeInt;
+  i, j, y, p: Integer;
+  c: Byte;
+
+  procedure PutByte(v: Byte);
+  begin
+    if n >= Length(outb) then SetLength(outb, Length(outb) * 2 + 1024);
+    outb[n] := v;
+    Inc(n);
+  end;
+
+begin
+  ModelInit(m, len);
+  ModelByteContexts(m);
+  outb := nil; n := 0;
+  SetLength(outb, len div 2 + 1024);
+  x1 := 0; x2 := $FFFFFFFF;
+  for i := 0 to len - 1 do begin
+    c := src[first + i];
+    for j := 7 downto 0 do begin
+      y := (c shr j) and 1;
+      p := ModelPredict(m);
+      xmid := x1 + ((x2 - x1) shr 12) * LongWord(p);
+      if y = 1 then x2 := xmid else x1 := xmid + 1;
+      ModelUpdate(m, y);
+      while ((x1 xor x2) and $FF000000) = 0 do begin
+        PutByte(x2 shr 24);
+        x1 := x1 shl 8;
+        x2 := (x2 shl 8) or 255;
+      end;
+    end;
+  end;
+  PutByte(x1 shr 24);
+  PutByte(255); PutByte(255); PutByte(255);
+  SetLength(outb, n);
+  Result := outb;
+end;
+
+function CmDecompress(const c: TBytes; first, clen: SizeInt; outLen: SizeInt): TBytes;
+var
+  m: TModel;
+  x1, x2, xmid, x: LongWord;
+  rp: SizeInt;
+  i, j, y, p: Integer;
+  b: Integer;
+
+  function GetByte: LongWord;
+  begin
+    if rp < clen then begin
+      Result := c[first + rp];
+      Inc(rp);
+    end else
+      Result := 0;
+  end;
+
+begin
+  Result := nil;
+  SetLength(Result, outLen);
+  ModelInit(m, outLen);
+  ModelByteContexts(m);
+  x1 := 0; x2 := $FFFFFFFF; x := 0; rp := 0;
+  for i := 0 to 3 do x := (x shl 8) or GetByte;
+  for i := 0 to outLen - 1 do begin
+    b := 0;
+    for j := 0 to 7 do begin
+      p := ModelPredict(m);
+      xmid := x1 + ((x2 - x1) shr 12) * LongWord(p);
+      if x <= xmid then begin y := 1; x2 := xmid; end else begin y := 0; x1 := xmid + 1; end;
+      ModelUpdate(m, y);
+      b := (b shl 1) or y;
+      while ((x1 xor x2) and $FF000000) = 0 do begin
+        x1 := x1 shl 8;
+        x2 := (x2 shl 8) or 255;
+        x := (x shl 8) or GetByte;
+      end;
+    end;
+    Result[i] := Byte(b);
+  end;
+end;
+
+{ ------------------------------------------------------------------ E8/E9 }
+
+procedure E8E9Encode(var b: TBytes; first, len: SizeInt);
+var i: SizeInt; a: LongWord;
+begin
+  for i := first + len - 5 downto first do
+    if ((b[i] and $FE) = $E8) and (((b[i + 4] + 1) and $FE) = 0) then begin
+      a := (LongWord(b[i + 1]) or (LongWord(b[i + 2]) shl 8) or (LongWord(b[i + 3]) shl 16)) + LongWord(i - first);
+      b[i + 1] := Byte(a);
+      b[i + 2] := Byte(a shr 8);
+      b[i + 3] := Byte(a shr 16);
+    end;
+end;
+
+procedure E8E9Decode(var b: TBytes; first, len: SizeInt);
+var i: SizeInt; a: LongWord;
+begin
+  for i := first to first + len - 5 do
+    if ((b[i] and $FE) = $E8) and (((b[i + 4] + 1) and $FE) = 0) then begin
+      a := (LongWord(b[i + 1]) or (LongWord(b[i + 2]) shl 8) or (LongWord(b[i + 3]) shl 16)) - LongWord(i - first);
+      b[i + 1] := Byte(a);
+      b[i + 2] := Byte(a shr 8);
+      b[i + 3] := Byte(a shr 16);
+    end;
+end;
+
+var
+  k: Integer;
+initialization
+  InitTables;
+  for k := 0 to 1023 do DT[k] := 16384 div (k + k + 3);
+end.
