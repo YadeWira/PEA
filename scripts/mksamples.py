@@ -4,7 +4,7 @@
 Until the UPX codec arrives these are plain files, stored as they are:
   plain.txt  English-like text
   code.bin   bytes shaped like x86 code (opcodes, call/jump displacements)
-The UPX-packed samples come with the codec (stage 1, doc/PLAN.md).
+  mixed.bin  code around 140,000 random bytes (kept out of the model)
 """
 import os, random
 
@@ -31,3 +31,8 @@ while len(code) < 6000:
         code += rnd.choice(ops)
 with open(os.path.join(OUT, 'code.bin'), 'wb') as f:
     f.write(bytes(code))
+
+# code, then bytes that look already compressed (random), then code again:
+# the middle goes into the .pea as it is, not through the model
+with open(os.path.join(OUT, 'mixed.bin'), 'wb') as f:
+    f.write(bytes(code[:3000]) + bytes(rnd.getrandbits(8) for _ in range(140000)) + bytes(code[3000:]))

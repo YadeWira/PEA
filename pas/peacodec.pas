@@ -5,17 +5,19 @@
   Payload (format 1, not frozen):
     varint  segment count
     per segment:
-      byte  kind: 0 bytes as they are, 1 a UPX stream
-      kind 0: varint length
+      byte  kind: 0 bytes as they are, 1 a UPX stream, 2 bytes as they
+            are and not through the model (already compressed data)
+      kind 0, 2: varint length
       kind 1: byte UPX method (2..10 NRV, 14 LZMA), byte level (1..10),
               byte props (LZMA: pb * 45 + lp * 9 + lc; NRV: 0),
               byte flags (bit 0: UPX filtered it, so no E8/E9 on it),
               varint packed length, varint unpacked length
     byte    model: 1 = E8/E9 transform (over each run of segments without
             flag bit 0, positions counted from the run's start), then peacm
-    varint  data length
-    then the data through the model: each segment's data, in order, the
-    bytes or the unpacked bytes
+    varint  data length (kinds 0 and 1)
+    then each kind 2 segment's bytes, in order
+    then the data through the model: each kind 0 or 1 segment's data, in
+    order, the bytes or the unpacked bytes
   The stream is rebuilt with peaupx's UpxPack (peanrv or pealzma with UPX's
   parameters for that level) and has to come out at its packed length:
   anything else is a damaged .pea.
@@ -51,7 +53,12 @@ implementation
 const
   SEG_RAW = 0;
   SEG_UPX = 1;
+  SEG_STORE = 2;
   FLAG_NO_E8 = 1;
+  { the bytes outside UPX's streams are looked at in blocks of this size:
+    one that looks already compressed is kept out of the model }
+  STORE_BLOCK = 65536;
+  STORE_MIN = 4096;
   MODEL_CM = 1;
 
 type
@@ -116,64 +123,142 @@ begin
     else E8E9Decode(d, r[i].First, r[i].Len);
 end;
 
+{ A block of n bytes that looks already compressed: its byte frequencies
+  are about as flat as random bytes' (sum(c^2) / n^2 within (1 + 4 * 256/n)
+  / 256; random bytes give about (1 + 255/n) / 256) and it has almost no
+  repeated 4-byte strings (at most n/1024; random bytes have almost none,
+  while data that still compresses, even with flat frequencies, has many).
+  Integers only, so the decision is the same on every platform. }
+function LooksCompressed(const a: TBytes; first, n: SizeInt): Boolean;
+const HB = 16;
+var
+  cnt: array[0..255] of SizeInt;
+  i, rep, j: SizeInt;
+  sq: Int64;
+  h, w: LongWord;
+  tab: array of LongWord;
+begin
+  if n < STORE_MIN then Exit(False);
+  FillChar(cnt, SizeOf(cnt), 0);
+  for i := first to first + n - 1 do Inc(cnt[a[i]]);
+  sq := 0;
+  for i := 0 to 255 do Inc(sq, Int64(cnt[i]) * cnt[i]);
+  if sq * 256 > Int64(n) * n + Int64(4) * 256 * n then Exit(False);
+  { repeated 4-byte strings: a table of the last place each hash was seen }
+  tab := nil;
+  SetLength(tab, 1 shl HB);
+  rep := 0;
+  for i := first to first + n - 4 do begin
+    w := LongWord(a[i]) or (LongWord(a[i + 1]) shl 8) or (LongWord(a[i + 2]) shl 16) or (LongWord(a[i + 3]) shl 24);
+    h := LongWord((QWord(w) * $9E3779B1) and $FFFFFFFF) shr (32 - HB);
+    if tab[h] <> 0 then begin
+      j := SizeInt(tab[h]) - 1 + first;
+      if (a[j] = a[i]) and (a[j + 1] = a[i + 1]) and (a[j + 2] = a[i + 2]) and (a[j + 3] = a[i + 3]) then begin
+        Inc(rep);
+        if rep > n div 1024 then Exit(False);
+      end;
+    end;
+    tab[h] := LongWord(i - first + 1);
+  end;
+  Result := True;
+end;
+
+type
+  TSegE = record
+    Kind: Integer;
+    Pos, Len: SizeInt;     { in the file }
+    Stream: SizeInt;       { SEG_UPX: index in the streams }
+  end;
+
 function CodecEncode(const a: TBytes; out st: TCodecStats): TBytes;
 var
   ss: TUpxStreams;
   b, data: TByteBuf;
   cm: TBytes;
   nodes: TRuns;
-  i: SizeInt;
+  segs: array of TSegE;
+  nseg, i: SizeInt;
   pos: SizeInt;
-  nseg: SizeInt;
+
+  procedure AddSeg(kind: Integer; p, len, stream: SizeInt);
+  begin
+    if len <= 0 then Exit;
+    { neighbours of the same kind outside UPX's streams are one segment }
+    if (kind <> SEG_UPX) and (nseg > 0) and (segs[nseg - 1].Kind = kind) and
+       (segs[nseg - 1].Pos + segs[nseg - 1].Len = p) then begin
+      Inc(segs[nseg - 1].Len, len);
+      Exit;
+    end;
+    if nseg >= Length(segs) then SetLength(segs, 2 * nseg + 16);
+    segs[nseg].Kind := kind; segs[nseg].Pos := p; segs[nseg].Len := len; segs[nseg].Stream := stream;
+    Inc(nseg);
+  end;
+
+  { the bytes a[p..p+len) outside the streams, block by block }
+  procedure AddBytes(p, len: SizeInt);
+  var q, n: SizeInt;
+  begin
+    q := p;
+    while q < p + len do begin
+      n := p + len - q;
+      if n > STORE_BLOCK then n := STORE_BLOCK;
+      if LooksCompressed(a, q, n) then AddSeg(SEG_STORE, q, n, -1) else AddSeg(SEG_RAW, q, n, -1);
+      Inc(q, n);
+    end;
+  end;
+
 begin
   st := Default(TCodecStats);
   Result := nil;
   ss := UpxFindStreams(a);
   b.d := nil; b.n := 0;
   data.d := nil; data.n := 0;
-  { the segment table }
-  nseg := 0; pos := 0;
-  for i := 0 to High(ss) do begin
-    if ss[i].Pos > pos then Inc(nseg);
-    Inc(nseg);
-    pos := ss[i].Pos + ss[i].CLen;
-  end;
-  if pos < Length(a) then Inc(nseg);
-  b.PutVar(nseg);
+  segs := nil; nseg := 0;
   pos := 0;
   for i := 0 to High(ss) do begin
-    if ss[i].Pos > pos then begin
-      b.Put(SEG_RAW); b.PutVar(ss[i].Pos - pos);
-    end;
-    b.Put(SEG_UPX); b.Put(ss[i].Method); b.Put(ss[i].Level); b.Put(ss[i].Props);
-    if ss[i].Filter <> 0 then b.Put(FLAG_NO_E8) else b.Put(0);
-    b.PutVar(ss[i].CLen); b.PutVar(ss[i].ULen);
-    pos := ss[i].Pos + ss[i].CLen;
-  end;
-  if pos < Length(a) then begin
-    b.Put(SEG_RAW); b.PutVar(Length(a) - pos);
-  end;
-  { the data }
-  pos := 0;
-  nodes := nil;
-  for i := 0 to High(ss) do begin
-    if ss[i].Pos > pos then begin
-      AddRun(nodes, data.n, ss[i].Pos - pos, True);
-      data.PutBytes(a, pos, ss[i].Pos - pos);
-    end;
-    AddRun(nodes, data.n, ss[i].ULen, ss[i].Filter = 0);
-    data.PutBytes(ss[i].Plain, 0, ss[i].ULen);
+    AddBytes(pos, ss[i].Pos - pos);
+    AddSeg(SEG_UPX, ss[i].Pos, ss[i].CLen, i);
     pos := ss[i].Pos + ss[i].CLen;
     Inc(st.Streams);
     Inc(st.PackedBytes, ss[i].CLen);
     Inc(st.PlainBytes, ss[i].ULen);
   end;
-  if pos < Length(a) then begin
-    AddRun(nodes, data.n, Length(a) - pos, True);
-    data.PutBytes(a, pos, Length(a) - pos);
-  end;
+  AddBytes(pos, Length(a) - pos);
+  { the segment table }
+  b.PutVar(nseg);
+  for i := 0 to nseg - 1 do
+    case segs[i].Kind of
+      SEG_RAW, SEG_STORE:
+        begin
+          b.Put(segs[i].Kind); b.PutVar(segs[i].Len);
+        end;
+      SEG_UPX:
+        with ss[segs[i].Stream] do begin
+          b.Put(SEG_UPX); b.Put(Method); b.Put(Level); b.Put(Props);
+          if Filter <> 0 then b.Put(FLAG_NO_E8) else b.Put(0);
+          b.PutVar(CLen); b.PutVar(ULen);
+        end;
+    end;
+  { the data for the model, with the runs E8/E9 goes over }
+  nodes := nil;
+  for i := 0 to nseg - 1 do
+    case segs[i].Kind of
+      SEG_RAW:
+        begin
+          AddRun(nodes, data.n, segs[i].Len, True);
+          data.PutBytes(a, segs[i].Pos, segs[i].Len);
+        end;
+      SEG_UPX:
+        with ss[segs[i].Stream] do begin
+          AddRun(nodes, data.n, ULen, Filter = 0);
+          data.PutBytes(Plain, 0, ULen);
+        end;
+    end;
   b.Put(MODEL_CM);
   b.PutVar(data.n);
+  { the stored bytes }
+  for i := 0 to nseg - 1 do
+    if segs[i].Kind = SEG_STORE then b.PutBytes(a, segs[i].Pos, segs[i].Len);
   if data.n > 0 then begin
     E8E9Runs(data.d, nodes, True);
     cm := CmCompress(data.d, 0, data.n);
@@ -199,7 +284,7 @@ var
   o: SizeInt;
   re, data: TBytes;
   dlen, dsum: QWord;
-  dp: SizeInt;
+  dp, sp: SizeInt;
   nodes: TRuns;
 
   function Get: Byte;
@@ -232,7 +317,7 @@ begin
   for i := 0 to nseg - 1 do begin
     segs[i].Kind := Get;
     case segs[i].Kind of
-      SEG_RAW:
+      SEG_RAW, SEG_STORE:
         begin
           segs[i].CLen := GetVar;
           segs[i].ULen := segs[i].CLen;
@@ -260,15 +345,24 @@ begin
   if Get <> MODEL_CM then raise ECodec.Create('damaged: an unknown model');
   dlen := GetVar;
   dsum := 0;
-  for i := 0 to nseg - 1 do Inc(dsum, segs[i].ULen);
+  for i := 0 to nseg - 1 do
+    if segs[i].Kind <> SEG_STORE then Inc(dsum, segs[i].ULen);
   if (dlen <> dsum) or (dlen > cap * 64 + 1024 * 1024) then raise ECodec.Create('damaged: the data length');
+  { the stored bytes come first }
+  sp := p;
+  for i := 0 to nseg - 1 do
+    if segs[i].Kind = SEG_STORE then begin
+      if segs[i].CLen > QWord(Length(c) - p) then raise ECodec.Create('damaged: the payload ends early');
+      Inc(p, SizeInt(segs[i].CLen));
+    end;
   data := CmDecompress(c, p, Length(c) - p, dlen);
   nodes := nil;
   dp := 0;
-  for i := 0 to nseg - 1 do begin
-    AddRun(nodes, dp, segs[i].ULen, (segs[i].Flags and FLAG_NO_E8) = 0);
-    Inc(dp, segs[i].ULen);
-  end;
+  for i := 0 to nseg - 1 do
+    if segs[i].Kind <> SEG_STORE then begin
+      AddRun(nodes, dp, segs[i].ULen, (segs[i].Flags and FLAG_NO_E8) = 0);
+      Inc(dp, segs[i].ULen);
+    end;
   E8E9Runs(data, nodes, False);
   Result := nil;
   SetLength(Result, total);
@@ -276,6 +370,12 @@ begin
   dp := 0;
   re := nil;
   for i := 0 to nseg - 1 do begin
+    if segs[i].Kind = SEG_STORE then begin
+      Move(c[sp], Result[o], segs[i].CLen);
+      Inc(sp, SizeInt(segs[i].CLen));
+      Inc(o, segs[i].CLen);
+      Continue;
+    end;
     if segs[i].Kind = SEG_RAW then begin
       if segs[i].ULen > 0 then Move(data[dp], Result[o], segs[i].ULen);
     end else begin

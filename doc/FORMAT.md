@@ -24,9 +24,10 @@ file that does not is damaged, and nothing is written.
 
 ## Coded payload
 
-The original is cut into segments that follow each other: bytes as they
-are, and UPX streams, which the payload holds unpacked together with the
-recipe that packs them again.
+The original is cut into segments that follow each other: bytes for the
+model, bytes kept as they are (already compressed data, which the model
+would only slow down), and UPX streams, which the payload holds unpacked
+together with the recipe that packs them again.
 
 `varint` is an unsigned LEB128 number (7 bits a byte, low first, bit 7 set
 on every byte but the last; at most 9 bytes).
@@ -34,8 +35,9 @@ on every byte but the last; at most 9 bytes).
 ```
 varint  segment count
 per segment:
-  byte    kind: 0 = bytes as they are, 1 = a UPX stream
-  kind 0:
+  byte    kind: 0 = bytes through the model, 1 = a UPX stream,
+          2 = bytes kept as they are
+  kind 0, 2:
     varint  length
   kind 1:
     byte    UPX method: 2..10 = NRV2B/2D/2E (2, 5, 8: 32-bit bit buffer;
@@ -48,11 +50,20 @@ per segment:
 byte    model: 1
 varint  data length: the sum of the segments' lengths (kind 0) and
         unpacked lengths (kind 1)
+then:   each kind 2 segment's bytes, in order
 the rest: the data, coded by the model
 ```
 
-**The data** is each segment's bytes in order: a kind 0 segment's bytes,
-a kind 1 segment's unpacked bytes. Before coding, E8/E9 (below) goes over
+**Kind 2.** The writer looks at the bytes outside UPX's streams in blocks
+of 64 KiB, counted from each run's start. A block of at least 4 KiB
+whose byte frequencies are about as flat as random bytes' and that has
+almost no repeated 4-byte strings is kept as it is (installer payloads,
+embedded archives, compressed resources). The test is in
+`LooksCompressed` (`pas/peacodec.pas`); a reader does not repeat it.
+
+**The data** is each kind 0 or 1 segment's bytes in order: a kind 0
+segment's bytes, a kind 1 segment's unpacked bytes (kind 2 segments are
+not part of it). Before coding, E8/E9 (below) goes over
 each run of consecutive segments whose flag bit 0 is clear (kind 0
 segments count as clear), with positions counted from the start of the
 run. The model codes the result ([CODEC.md](CODEC.md)).
