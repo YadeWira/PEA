@@ -161,6 +161,9 @@ type
     w: array of Integer;       { 256 sets of NIN weights }
     x: array[0..NIN - 1] of Integer;
     wSet: Integer;
+    w2: array of Integer;      { the second mixer: by the byte before and the bit's position }
+    wSet2: Integer;
+    prA, prB: Integer;         { each mixer's own output, for its training }
     pr0: Integer;              { mixer output }
     { APMs }
     a1, a2: array of Word;
@@ -190,6 +193,7 @@ begin
   SetLength(m.mmSM, 64 * 2);
   for i := 0 to High(m.mmSM) do m.mmSM[i] := LongWord(1) shl 31;
   SetLength(m.w, XK_COUNT * 256 * NIN);
+  SetLength(m.w2, 256 * 8 * NIN);
   X86Init(m.x86);
   for i := 0 to High(m.w) do m.w[i] := 1 shl 14;
   SetLength(m.a1, 256 * 33);
@@ -270,7 +274,7 @@ var
   dot: Int64;
   pw: PInteger;
   pa: PWord;
-  lo, wgt: Integer;
+  lo, wgt, sa, sb: Integer;
   c0: LongWord;
 begin
   c0 := m.c0;
@@ -303,8 +307,17 @@ begin
   for i := 0 to NIN - 1 do Inc(dot, Int64(m.x[i]) * pw[i]);
   dot := SarInt64(dot, 16);
   if dot > 2047 then dot := 2047 else if dot < -2047 then dot := -2047;
-  s := dot;
-  if s > 2047 then s := 2047 else if s < -2047 then s := -2047;
+  sa := dot;
+  m.prA := Squash(sa);
+  m.wSet2 := Integer((m.c4 and $FF) shl 3) or m.bitPos;
+  pw := @m.w2[m.wSet2 * NIN];
+  dot := 0;
+  for i := 0 to NIN - 1 do Inc(dot, Int64(m.x[i]) * pw[i]);
+  dot := SarInt64(dot, 16);
+  if dot > 2047 then dot := 2047 else if dot < -2047 then dot := -2047;
+  sb := dot;
+  m.prB := Squash(sb);
+  s := SarLongint(sa + sb, 1);
   m.pr0 := Squash(s);
   { APMs }
   { the two APMs, written out (FPC does not inline them) }
@@ -340,10 +353,17 @@ begin
   for i := 2 to NHASH + 1 do CounterUpdate(m.idx[i]^, y, 4);
   if m.mmIdx >= 0 then CounterUpdate(m.mmSM[m.mmIdx], y, 1000);
   { mixer }
-  err := ((y shl 12) - m.pr0) * LR;
+  err := ((y shl 12) - m.prA) * LR;
   pw := @m.w[m.wSet * NIN];
   for i := 0 to NIN - 1 do begin
     { |x * err| < 2^11 * 2^15: no overflow in 32 bits }
+    v := pw[i] + SarLongint(m.x[i] * err, 14);
+    if v > 1 shl 22 then v := 1 shl 22 else if v < -(1 shl 22) then v := -(1 shl 22);
+    pw[i] := v;
+  end;
+  err := ((y shl 12) - m.prB) * LR;
+  pw := @m.w2[m.wSet2 * NIN];
+  for i := 0 to NIN - 1 do begin
     v := pw[i] + SarLongint(m.x[i] * err, 14);
     if v > 1 shl 22 then v := 1 shl 22 else if v < -(1 shl 22) then v := -(1 shl 22);
     pw[i] := v;
