@@ -60,23 +60,28 @@ the packed file (xz -9e as a stand-in for the real model):
 That is 10-12% with a generic compressor; an executable model (undo the
 filter, then model x86 code) should do much better.
 
-## Plan
+## What was done, and what was dropped
 
-1. **UCL path:** reimplement the NRV2B/2D/2E compressors and decoders
-   (clean implementation, byte for byte with UCL 1.03, like PLZO did for
-   LZO). Covers distro-built UPX.
-2. **LZMA path:** an LZMA encoder byte for byte with the SDK version UPX
-   vendors, with UPX's parameter choice per level.
-3. **NRV path (the hard one):** official binaries. Two options, to be
-   measured:
-   - store the parse as corrections against PEA's own optimal parser
-     (the closer the parser is to NRV, the cheaper the corrections);
-   - or reproduce NRV 0.84's parser exactly.
-   Until then, NRV streams go through as bytes (detect=2).
-4. Container: the file outside the streams (stub, headers, overlay) is
-   stored as is; the streams are stored decompressed and unfiltered,
-   with their parameters.
-5. Model for the unpacked code and data.
+1. **UCL path, done:** `peanrv` rebuilds NRV2B/2D/2E streams byte for
+   byte with UCL 1.03 (distro and CI builds of UPX).
+2. **LZMA path, done:** `pealzma`, the LZMA SDK 4.43 encoder that UPX
+   vendors, with UPX's parameters per level; it rebuilds the official
+   builds' LZMA streams too.
+3. **Filters:** UPX's x86 filters (CT/CTO) already make call targets
+   absolute. Undoing them does not help the model (UPX 3.96's own win32
+   executable, filter 0x49: as UPX left it, without E8/E9, 368,415 bytes;
+   unfiltered with E8/E9, 372,249), so a filtered stream is kept as UPX
+   left it and E8/E9 skips it.
+4. **NRV 0.84 (official builds), dropped.** Recording the parse the
+   closed compressor chose, given the plain bytes, with an adaptive model
+   (literal or match given the longest match found; length against it;
+   offset as an index among the nearer candidates) costs 17.6% of the
+   stream on a 1.5 MB win32 PE (92 KB of 522 KB); an optimal-parse
+   predictor was not better (14%). The model gains only about 10% on the
+   plain bytes over NRV itself (470 KB against 522 KB), so even a near
+   perfect predictor would win at most a few percent of these streams,
+   under 1% of the sample set. These streams go through as bytes.
+5. **Model:** `peacm` with `peax86` (see the unit headers).
 
 ## Samples
 
