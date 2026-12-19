@@ -84,28 +84,30 @@ The command's manual is [doc/CLI.md](doc/CLI.md).
 
 Each set's files compressed one at a time, every output extracted and
 compared; the whole output against the input. One thread per file
-(details on the [benchmarks][wComp] page). PEA at commit a34ef45,
+(details on the [benchmarks][wComp] page). PEA 0.1.0,
 December 2026.
 
 | set | files | size | zstd -19 | xz -9e | xz -9e, x86 filter | 7-Zip -mx9 | zpaq -m5 | PEA |
 |---|---|---|---|---|---|---|---|---|
-| Linux programs and libraries (ELF) | 40 | 59.2 MB | 26.74% | 24.56% | 23.14% | 22.44% | 21.15% | **20.30%** |
-| Windows programs, code (PE) | 76 | 97.5 MB | 56.38% | 55.07% | 54.38% | 55.03% | 51.84% | **51.81%** |
-| Windows programs, all (installers too) | 96 | 305.1 MB | 84.05% | 83.60% | 83.37% | 83.59% | **81.86%** | 82.08% |
-| UPX-packed programs from outside | 66 | 230.9 MB | 99.04% | 99.09% | 99.09% | 99.09% | 98.76% | **87.33%** |
+| Linux programs and libraries (ELF) | 40 | 59.2 MB | 26.74% | 24.56% | 23.14% | 22.44% | 21.15% | **20.34%** |
+| Windows programs, code (PE) | 76 | 97.5 MB | 56.38% | 55.07% | 54.38% | 55.03% | **51.84%** | 51.89% |
+| Windows programs, all (installers too) | 96 | 305.1 MB | 84.05% | 83.60% | 83.37% | 83.59% | **81.86%** | 82.14% |
+| UPX-packed programs from outside | 66 | 230.9 MB | 99.04% | 99.09% | 99.09% | 99.09% | 98.76% | **87.63%** |
 
 Speed on the Linux set (one Xeon E5-2697A v4 thread):
 
 | | zstd -19 | xz -9e | 7-Zip -mx9 | zpaq -m5 | PEA |
 |---|---|---|---|---|---|
-| compress | 26 s | 29 s | **20 s** | 208 s | 279 s |
-| decompress | **0.4 s** | 1.1 s | 1.3 s | 209 s | 130 s |
+| compress | 26 s | 29 s | **20 s** | 208 s | 240 s |
+| decompress | **0.4 s** | 1.1 s | 1.3 s | 209 s | 128 s |
 
-On programs PEA is the smallest, 5 to 12% below xz with its x86 filter
-and level with or below zpaq -m5; on UPX-packed programs it is the only
+On Linux programs PEA is the smallest, 12% below xz with its x86 filter
+and 4% below zpaq -m5; on Windows code it is 5% below xz with its x86
+filter and level with zpaq -m5 (0.05 points above); on UPX-packed programs it is the only
 one that saves anything to speak of, because it undoes UPX first. Where
-most of the bytes are already compressed (installers), zpaq -m5 is 0.2
-points smaller. It is also the slowest to compress (it
+most of the bytes are already compressed (installers), zpaq -m5 is 0.3
+points smaller. Since 0.1.0 a large file is coded in blocks on several
+threads, which costs up to 0.3 points against one block. It is also the slowest to compress (it
 decompresses everything again to verify) and, after zpaq, to decompress:
 about 0.2-0.5 MB/s a thread.
 
@@ -124,7 +126,7 @@ program run and its output compared with the original's. Start-up: one
 
 The `.pex` gives up some size for start-up speed: its decoder is made to
 run fast, and it is the same for every program. Where size matters, the
-`.pea` is the form to use (20.30% on this set).
+`.pea` is the form to use (20.34% on this set).
 
 ## Safe by design
 
