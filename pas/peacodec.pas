@@ -124,11 +124,12 @@ begin
 end;
 
 { A block of n bytes that looks already compressed: its byte frequencies
-  are about as flat as random bytes' (sum(c^2) / n^2 within (1 + 4 * 256/n)
+  are as flat as random bytes' (sum(c^2) / n^2 within (1 + 1.5 * 256/n)
   / 256; random bytes give about (1 + 255/n) / 256) and it has almost no
-  repeated 4-byte strings (at most n/1024; random bytes have almost none,
-  while data that still compresses, even with flat frequencies, has many).
-  Integers only, so the decision is the same on every platform. }
+  repeated 4-byte strings (at most n/8192). Looser bounds (4 * 256/n,
+  n/1024) kept out blocks the model still made 9% smaller on one program
+  and 0.5% on a set of 96; these lose nothing measurable. Integers only,
+  so the decision is the same on every platform. }
 function LooksCompressed(const a: TBytes; first, n: SizeInt): Boolean;
 const HB = 16;
 var
@@ -143,7 +144,7 @@ begin
   for i := first to first + n - 1 do Inc(cnt[a[i]]);
   sq := 0;
   for i := 0 to 255 do Inc(sq, Int64(cnt[i]) * cnt[i]);
-  if sq * 256 > Int64(n) * n + Int64(4) * 256 * n then Exit(False);
+  if sq * 256 > Int64(n) * n + 3 * 128 * Int64(n) then Exit(False);
   { repeated 4-byte strings: a table of the last place each hash was seen }
   tab := nil;
   SetLength(tab, 1 shl HB);
@@ -155,7 +156,7 @@ begin
       j := SizeInt(tab[h]) - 1 + first;
       if (a[j] = a[i]) and (a[j + 1] = a[i + 1]) and (a[j + 2] = a[i + 2]) and (a[j + 3] = a[i + 3]) then begin
         Inc(rep);
-        if rep > n div 1024 then Exit(False);
+        if rep > n div 8192 then Exit(False);
       end;
     end;
     tab[h] := LongWord(i - first + 1);
