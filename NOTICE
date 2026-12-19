@@ -17,6 +17,23 @@ POA's libpoa (https://github.com/YadeWira/POA), itself from PPA's libppa
 and PJA's libpja, by the same author under the same MIT license; the
 filter's executable detection (PE, ELF, Mach-O) is PEA's own.
 
+Formats and coders of others
+----------------------------
+
+pas/pealzma.pas is a FreePascal port of the LZMA SDK 4.43 encoder and
+decoder by Igor Pavlov, which is in the public domain; it gives the very
+bytes the SDK gives (pas/tests/lzma_golden.txt).
+
+pas/peanrv.pas codes the NRV2B, NRV2D and NRV2E formats of Markus F.X.J.
+Oberhumer's UCL library so that it gives the very bytes UCL 1.03 gives.
+It was written for PEA from the formats and the library's documented
+behaviour, without UCL's code; the reference data (pas/tests/nrv_golden.txt)
+hold only sizes and hashes of UCL's output.
+
+UPX (https://upx.github.io) is by Markus F.X.J. Oberhumer, Laszlo Molnar
+and John F. Reiser. PEA reads the headers and streams UPX writes; it
+contains no UPX code.
+
 BLAKE3 is by Jack O'Connor, Jean-Philippe Aumasson, Samuel Neves and Zooko
 Wilcox-O'Hearn; pas/peablake3.pas is a Pascal implementation checked
 against the official test vectors (pas/tests/kat.txt).

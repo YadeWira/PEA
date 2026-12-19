@@ -1,32 +1,219 @@
 # PEA
 
-**PEA** (packEXE Algorithm) is a lossless recompressor for executables:
-`pea a app.exe` gives `app.exe.pea`, and `pea x` gives back the very same
-bytes.
+**packEXE Algorithm**: lossless recompression of **executables** (PE,
+ELF, Mach-O), UPX-packed or not, in FreePascal, with the library's
+interface in C; no libraries. A new codec and format: it models machine
+code, and when UPX packed a file it undoes UPX's compression and rebuilds
+it byte for byte on extraction.
 
-It takes executables in general (PE, ELF, Mach-O) and models what they are
-made of: machine code, with its call and jump addresses, tables, resources
-and strings. When a file was packed with UPX, PEA first undoes UPX's
-compression, so the model sees the real code, and on extraction it
-rebuilds the packed file byte for byte, UPX stub and all.
+| Component | Status |
+|---|---|
+| CI | [![CI][ciBadge]][ciLink] |
+| Latest release | [![Release][relBadge]][relLink] |
 
-Whatever PEA cannot rebuild exactly goes through as bytes: the original
-always comes back.
+```sh
+pea a app.exe            # -> app.exe.pea, about 80% smaller (Linux programs)
+pea x app.exe.pea        # -> app.exe, the same file byte for byte
+```
 
-## Two modes
+The original comes back **byte for byte**, and nothing is written under an
+output's name unless it verified: compressing decompresses the result and
+compares it with the input before writing, and extracting checks the size
+and the BLAKE3 hash stored in the `.pea`.
 
-1. **`.pea` files** (the main one): the best ratio, for storing and
-   sending executables.
-2. **Packed executables** (later): like UPX, the result still runs, but
-   it packs and starts faster, and `pea` unpacks it back to the very
-   original bytes.
+The format may still change until a 0.9.x release freezes it; every
+`.pea` a release wrote will keep opening.
 
-## Status
+PEA belongs to a family of recompressors that share that rule: the original
+comes back byte for byte, and nothing is written unless it verified.
 
-Early work (0.0.x). Today every file is stored as it is: the codec is
-being built. Done so far: the command and the `.pea` container, and the
-NRV2B/2D/2E coder that rebuilds UPX's streams byte for byte (when UPX was
-built from source with UCL, as Linux distributions do). What was measured
-is in [doc/RESEARCH.md](doc/RESEARCH.md).
+| Sibling | Formats | Successor of |
+|---|---|---|
+| [PJA](https://github.com/YadeWira/PJA) | JPEG, JPEG-LS and JPEG 2000 | [packJPG](https://github.com/YadeWira/packJPG) |
+| [PMPA](https://github.com/YadeWira/PMPA) | MPEG audio (MP1, MP2, MP3) | [packMP3](https://github.com/YadeWira/packMP3), [packMP2](https://github.com/YadeWira/packMP2) |
+| [PRA](https://github.com/YadeWira/PRA) | raster images (PNM, BMP, TIFF, PSD, HDR, ...) | [packPNM](https://github.com/packjpg/packPNM) |
+| [PPA](https://github.com/YadeWira/PPA) | the PNG family (PNG, APNG, MNG, JNG) | [packPNG](https://github.com/YadeWira/packPNG) |
+| [PAIA](https://github.com/YadeWira/PAIA) | animated images (GIF, WebP, FLI/FLC, ANI, ...) | (new) |
+| [POA](https://github.com/YadeWira/POA) | Ogg (Vorbis, Opus, FLAC, Speex, Theora) | (new) |
+| [PDA](https://github.com/YadeWira/PDA) | documents (PDF, Office, OpenDocument, EPUB, CHM, ...) | (new) |
+| [PZA](https://github.com/YadeWira/PZA) | deflate streams: zip, gzip, zlib | packZIP |
+| **PEA** | executables (PE, ELF, Mach-O), UPX-packed or not | (new) |
 
-MIT License; see LICENSE and NOTICE.
+| Cousin | What it does | Why a cousin |
+|---|---|---|
+| [PLZO](https://github.com/YadeWira/plzo) | LZO: a compressor (LZO1X) and a recompressor of LZO streams (lzop, kernels and initramfs, squashfs, ...) | a clean-room LZO, byte for byte with LZO 2.10; not a pack* successor |
+
+## What it handles
+
+- **Executables and libraries**: Windows PE (`.exe`, `.dll`, `.sys`, ...),
+  ELF (Linux, BSD), Mach-O. The model follows x86 and x86-64 instructions
+  and turns call and jump targets absolute.
+- **UPX-packed files, NRV2B/2D/2E**, as UPX builds from source pack them
+  (Linux distributions, GoReleaser and other CI): unpacked, modeled, and
+  packed again byte for byte on extraction.
+- **UPX-packed files, LZMA**, official releases included.
+- **Already compressed parts** that look random (installer payloads,
+  embedded archives) are kept as they are.
+
+The NRV streams of official UPX releases (a closed compressor) go through
+as bytes, and so does anything else PEA does not take; `pea info` says
+what it found ([details][wHandles]).
+
+## Install
+
+There is no release yet. CI builds and tests the command for Linux
+(x86-64, x86, arm64), macOS (Apple silicon) and Windows (x64, x86), and a
+`.pea` made on one opens on any other ([platforms][wPlat]); to build it
+yourself, see [Building](#building).
+
+```sh
+pea a -o packed/ bin/*          # compress many
+pea x packed/*.pea -o restored/ # and back
+pea info app.exe                # what PEA sees in a file
+```
+
+The command's manual is [doc/CLI.md](doc/CLI.md).
+
+## Against other compressors
+
+Each set's files compressed one at a time, every output extracted and
+compared; the whole output against the input. One thread per file
+(details on the [benchmarks][wComp] page). PEA at commit a34ef45,
+December 2026.
+
+| set | files | size | zstd -19 | xz -9e | xz -9e, x86 filter | 7-Zip -mx9 | zpaq -m5 | PEA |
+|---|---|---|---|---|---|---|---|---|
+| Linux programs and libraries (ELF) | 40 | 59.2 MB | 26.74% | 24.56% | 23.14% | 22.44% | 21.15% | **20.30%** |
+| Windows programs, code (PE) | 76 | 97.5 MB | 56.38% | 55.07% | 54.38% | 55.03% | 51.84% | **51.81%** |
+| Windows programs, all (installers too) | 96 | 305.1 MB | 84.05% | 83.60% | 83.37% | 83.59% | **81.86%** | 82.08% |
+| UPX-packed programs from outside | 66 | 230.9 MB | 99.04% | 99.09% | 99.09% | 99.09% | 98.76% | **87.33%** |
+
+Speed on the Linux set (one Xeon E5-2697A v4 thread):
+
+| | zstd -19 | xz -9e | 7-Zip -mx9 | zpaq -m5 | PEA |
+|---|---|---|---|---|---|
+| compress | 26 s | 29 s | **20 s** | 208 s | 279 s |
+| decompress | **0.4 s** | 1.1 s | 1.3 s | 209 s | 130 s |
+
+On programs PEA is the smallest, 5 to 12% below xz with its x86 filter
+and level with or below zpaq -m5; on UPX-packed programs it is the only
+one that saves anything to speak of, because it undoes UPX first. Where
+most of the bytes are already compressed (installers), zpaq -m5 is 0.2
+points smaller. It is also the slowest to compress (it
+decompresses everything again to verify) and, after zpaq, to decompress:
+about 0.2-0.5 MB/s a thread.
+
+## Safe by design
+
+The original comes back byte for byte, or nothing is written. Measured on
+PEA itself, with a 71 KB UPX-packed program ([how][wSafe]):
+
+| | PEA |
+|---|---|
+| 2,000 single-bit flips in a `.pea`: a wrong file given back without an error | **0** (1,999 refused, 1 came back right) |
+| 554 truncations of a `.pea`: accepted, or an output left | **0** |
+| stores a hash of the original | **yes** (BLAKE3-128) |
+| checks its output before writing it, by default | **yes** |
+| 300 fuzzed executables: taken but not coming back | **0** |
+| disk full: a truncated file under the output's name | **no** (an old file is kept) |
+| writes through a symbolic link at the output's name | **no** (refused without `-f`; with `-f` the link is replaced, its target untouched) |
+| killed while writing (10 times): a partial file under the output's name | **no** |
+
+It is design, not luck: a stored hash and size, a decode-and-compare before
+writing, a temporary that takes the output's name only when it is complete
+and on the disk (and is deleted on Ctrl-C), and a clean refusal of anything
+it does not understand. What it does not do: repair a damaged `.pea` (keep
+backups, or use an archiver with recovery records) or authenticate it (the
+hash catches accidents, not tampering).
+
+## Against archivers
+
+7-Zip 25.01 with PEA's plugin (`-m0=PEA1 -m1=LZMA2 -mf=off`, solid, 8
+threads) against 7-Zip alone (`-mx=9`, LZMA2 with its own BCJ2), every
+file extracted and compared:
+
+| set | 7-Zip + PEA | 7-Zip |
+|---|---|---|
+| 36 Linux programs, 33.2 MB | 25.98% | **17.64%** |
+| 75 Windows files, 45.7 MB | 45.11% | **43.78%** |
+
+In a solid archive 7-Zip alone wins: LZMA2 finds what similar programs
+share across files, and a `.pea` hides that. For single files, or
+programs that do not resemble each other, PEA is smaller (the table
+above). No zpaq-std plugin yet ([details][wLib]).
+
+## In 7-Zip and zpaq-std
+
+**7-Zip**: put `libpea`'s `pea.dll` (or `pea.so`; x64 for 64-bit 7-Zip,
+x86 for 32-bit) in the `Codecs` folder next to 7-Zip, and
+
+```sh
+7z a -m0=PEA1 -m1=LZMA2 -mf=off programs.7z programs/
+```
+
+(in 7-Zip's window: **Parameters** `0=PEA1 1=LZMA2 f=off`). `-mf=off`
+matters: without it 7-Zip puts its own BCJ2 first and PEA never sees an
+executable. PEA goes first in the chain as a filter: it finds the PE, ELF
+and Mach-O files of the solid block by their headers, recompresses each
+one that comes back byte for byte, and passes every other byte on
+([details][wLib]).
+
+**[zpaq-std](https://github.com/YadeWira/zpaq-std)**: not yet; PEA's model
+has no ZPAQL decoder ([details][wPlugin]).
+
+## Reporting a bug
+
+```sh
+pea report app.exe -o report.txt   # what happened, on which machine
+```
+
+It writes a plain-text report (PEA's build, the system, the command line,
+and the file's size, hash and structure: format, machine, UPX's headers
+and streams; no bytes of the file, no strings from it, no folder names)
+and prints a link that opens a [new issue][issues] with it filled in.
+`--with-file` puts a copy of the file beside it, to attach if you choose
+to ([details][wBugs], [doc/CLI.md](doc/CLI.md)).
+
+## More
+
+The [wiki][wiki] has the rest: [benchmarks][wComp], [what PEA
+handles][wHandles], [the library and 7-Zip plugin][wLib], [building and
+testing][wBuild], [how it works][wHow], the [source layout][wLayout],
+[FreePascal pitfalls][wFpc] and the [release history][wRel]. The codec's
+notes are in [doc/CODEC.md](doc/CODEC.md), the file format in
+[doc/FORMAT.md](doc/FORMAT.md), what was tried and dropped in
+[doc/RESEARCH.md](doc/RESEARCH.md).
+
+## Building
+
+FreePascal 3.2 and a C compiler (gcc or clang, for the library):
+
+```sh
+./build.sh                 # build/pea and the test programs
+sh .github/test.sh         # every test CI runs, the library's included
+build/pea selftest
+```
+
+## License
+
+MIT, see `LICENSE`. PEA's LZMA coder is a port of Igor Pavlov's LZMA SDK
+4.43 (public domain); see `NOTICE` for that and other credits.
+
+[ciBadge]: https://github.com/YadeWira/PEA/actions/workflows/ci.yml/badge.svg
+[ciLink]: https://github.com/YadeWira/PEA/actions/workflows/ci.yml
+[relBadge]: https://img.shields.io/github/v/release/YadeWira/PEA?include_prereleases
+[relLink]: https://github.com/YadeWira/PEA/releases/latest
+[issues]: https://github.com/YadeWira/PEA/issues/new
+[wiki]: https://github.com/YadeWira/PEA/wiki
+[wHandles]: https://github.com/YadeWira/PEA/wiki/What-PEA-handles
+[wComp]: https://github.com/YadeWira/PEA/wiki/Benchmarks
+[wSafe]: https://github.com/YadeWira/PEA/wiki/Safety-and-robustness
+[wBugs]: https://github.com/YadeWira/PEA/wiki/Reporting-bugs
+[wPlugin]: https://github.com/YadeWira/PEA/wiki/The-zpaq-std-plugin
+[wLib]: https://github.com/YadeWira/PEA/wiki/Library-and-7-Zip
+[wPlat]: https://github.com/YadeWira/PEA/wiki/Platforms
+[wBuild]: https://github.com/YadeWira/PEA/wiki/Building
+[wHow]: https://github.com/YadeWira/PEA/wiki/How-it-works
+[wLayout]: https://github.com/YadeWira/PEA/wiki/Source-layout
+[wFpc]: https://github.com/YadeWira/PEA/wiki/FreePascal-pitfalls
+[wRel]: https://github.com/YadeWira/PEA/wiki/Releases
