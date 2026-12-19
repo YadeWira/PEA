@@ -38,6 +38,35 @@ function CmCompress(const src: TBytes; first, len: SizeInt): TBytes;
   the layer above checks size and hash. }
 function CmDecompress(const c: TBytes; first, clen: SizeInt; outLen: SizeInt): TBytes;
 
+{ A CM stream on its way from the encoder to a checker on another thread:
+  chunks that never move, and the count of bytes the encoder has handed
+  over so far. }
+const
+  PIPE_CHUNK_BITS = 16;
+type
+  TCmPipe = record
+    chunks: array of PByte;    { allocated as the encoder needs them }
+    count: SizeInt;            { bytes handed over (after a write barrier) }
+    done: Boolean;             { the encoder has finished: count is final }
+    ev: PRTLEvent;             { set at each hand-over and at the end }
+    written: SizeInt;          { the encoder's own count }
+  end;
+
+{ The CM stream of src[first..first+len) into pipe (CmPipeInit first);
+  handed over every few KiB and at the end. }
+procedure CmCompressPipe(const src: TBytes; first, len: SizeInt; var pipe: TCmPipe);
+
+{ The checker: decodes the stream as it arrives, exactly as CmDecompress
+  would decode the finished one, and compares each byte with
+  expect[0..outLen). True when all are the same; False at the first that
+  is not. }
+function CmDecodeCheck(var pipe: TCmPipe; outLen: SizeInt; expect: PByte): Boolean;
+
+procedure CmPipeInit(var pipe: TCmPipe; len: SizeInt);
+procedure CmPipeDone(var pipe: TCmPipe);
+{ the stream, once the encoder has finished }
+function CmPipeBytes(const pipe: TCmPipe): TBytes;
+
 { The E8/E9 transform for x86 code: in each E8 or E9 followed by a 32-bit
   displacement whose top byte is 00 or FF, the low 24 bits become an
   absolute address (displacement + position). Forward reverses Backward. }
@@ -498,6 +527,157 @@ begin
     end;
     Result[i] := Byte(b);
   end;
+end;
+
+{ ------------------------------------------------------------------ pipe }
+
+const
+  PIPE_CHUNK = 1 shl PIPE_CHUNK_BITS;
+  PIPE_HANDOVER = 4096;
+
+procedure CmPipeInit(var pipe: TCmPipe; len: SizeInt);
+begin
+  pipe := Default(TCmPipe);
+  { up to 12 bits a bit (the coder's floor of 1/4096) and the flush }
+  SetLength(pipe.chunks, (len * 12 + 64) shr PIPE_CHUNK_BITS + 2);
+  pipe.ev := RTLEventCreate;
+end;
+
+procedure CmPipeDone(var pipe: TCmPipe);
+var i: SizeInt;
+begin
+  for i := 0 to High(pipe.chunks) do
+    if pipe.chunks[i] <> nil then FreeMem(pipe.chunks[i]);
+  pipe.chunks := nil;
+  if pipe.ev <> nil then RTLEventDestroy(pipe.ev);
+  pipe.ev := nil;
+end;
+
+function CmPipeBytes(const pipe: TCmPipe): TBytes;
+var p, n: SizeInt;
+begin
+  Result := nil;
+  SetLength(Result, pipe.written);
+  p := 0;
+  while p < pipe.written do begin
+    n := pipe.written - p;
+    if n > PIPE_CHUNK then n := PIPE_CHUNK;
+    Move(pipe.chunks[p shr PIPE_CHUNK_BITS]^, Result[p], n);
+    Inc(p, n);
+  end;
+end;
+
+procedure PipeHandOver(var pipe: TCmPipe; final: Boolean);
+begin
+  WriteBarrier;
+  pipe.count := pipe.written;
+  if final then begin
+    WriteBarrier;
+    pipe.done := True;
+  end;
+  RTLEventSetEvent(pipe.ev);
+end;
+
+procedure CmCompressPipe(const src: TBytes; first, len: SizeInt; var pipe: TCmPipe);
+var
+  m: TModel;
+  x1, x2, xmid: LongWord;
+  i, j, y, p: Integer;
+  c: Byte;
+  cur: PByte;
+  ci, next: SizeInt;
+
+  procedure PutByte(v: Byte);
+  begin
+    if (pipe.written and (PIPE_CHUNK - 1)) = 0 then begin
+      ci := pipe.written shr PIPE_CHUNK_BITS;
+      if ci > High(pipe.chunks) then raise Exception.Create('CmCompressPipe: the stream outgrew its bound');
+      pipe.chunks[ci] := GetMem(PIPE_CHUNK);
+      cur := pipe.chunks[ci];
+    end;
+    cur[pipe.written and (PIPE_CHUNK - 1)] := v;
+    Inc(pipe.written);
+    if pipe.written >= next then begin
+      PipeHandOver(pipe, False);
+      next := pipe.written + PIPE_HANDOVER;
+    end;
+  end;
+
+begin
+  ModelInit(m, len);
+  ModelByteContexts(m);
+  cur := nil; next := PIPE_HANDOVER;
+  x1 := 0; x2 := $FFFFFFFF;
+  for i := 0 to len - 1 do begin
+    c := src[first + i];
+    for j := 7 downto 0 do begin
+      y := (c shr j) and 1;
+      p := ModelPredict(m);
+      xmid := x1 + ((x2 - x1) shr 12) * LongWord(p);
+      if y = 1 then x2 := xmid else x1 := xmid + 1;
+      ModelUpdate(m, y);
+      while ((x1 xor x2) and $FF000000) = 0 do begin
+        PutByte(x2 shr 24);
+        x1 := x1 shl 8;
+        x2 := (x2 shl 8) or 255;
+      end;
+    end;
+  end;
+  PutByte(x1 shr 24);
+  PutByte(255); PutByte(255); PutByte(255);
+  PipeHandOver(pipe, True);
+end;
+
+function CmDecodeCheck(var pipe: TCmPipe; outLen: SizeInt; expect: PByte): Boolean;
+var
+  m: TModel;
+  x1, x2, xmid, x: LongWord;
+  rp, avail: SizeInt;
+  fin: Boolean;
+  i, j, y, p: Integer;
+  b: Integer;
+
+  { the next byte of the stream, waiting for the encoder if it has not
+    handed it over yet; past the stream's end, zeros (as CmDecompress) }
+  function GetByte: LongWord;
+  begin
+    while rp >= avail do begin
+      if fin then Exit(0);
+      RTLEventResetEvent(pipe.ev);
+      fin := pipe.done;
+      ReadBarrier;
+      avail := pipe.count;
+      ReadBarrier;
+      if (rp >= avail) and not fin then RTLEventWaitFor(pipe.ev);
+    end;
+    Result := pipe.chunks[rp shr PIPE_CHUNK_BITS][rp and (PIPE_CHUNK - 1)];
+    Inc(rp);
+  end;
+
+begin
+  Result := False;
+  ModelInit(m, outLen);
+  ModelByteContexts(m);
+  rp := 0; avail := 0; fin := False;
+  x1 := 0; x2 := $FFFFFFFF; x := 0;
+  for i := 0 to 3 do x := (x shl 8) or GetByte;
+  for i := 0 to outLen - 1 do begin
+    b := 0;
+    for j := 0 to 7 do begin
+      p := ModelPredict(m);
+      xmid := x1 + ((x2 - x1) shr 12) * LongWord(p);
+      if x <= xmid then begin y := 1; x2 := xmid; end else begin y := 0; x1 := xmid + 1; end;
+      ModelUpdate(m, y);
+      b := (b shl 1) or y;
+      while ((x1 xor x2) and $FF000000) = 0 do begin
+        x1 := x1 shl 8;
+        x2 := (x2 shl 8) or 255;
+        x := (x shl 8) or GetByte;
+      end;
+    end;
+    if Byte(b) <> expect[i] then Exit;
+  end;
+  Result := True;
 end;
 
 { ------------------------------------------------------------------ E8/E9 }

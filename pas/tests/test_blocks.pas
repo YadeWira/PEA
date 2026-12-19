@@ -70,7 +70,7 @@ begin
 end;
 
 var
-  a, p1, p3, back, d: TBytes;
+  a, p1, p3, back, d, pc, md: TBytes;
   st: TCodecStats;
   spare: LongInt;
   t: QWord;
@@ -90,6 +90,31 @@ begin
   Check(Length(p1) < Length(a) div 4, 'the blocks compress');
   back := CodecDecode(p3, 0, QWord(Length(a)));
   Check(Same(back, a), 'back byte for byte (threads)');
+  { checked as it is coded: the same payload, with a checker thread and
+    without, and the data the checker saw takes the model's place }
+  spare := 6;
+  pc := CodecEncodeChecked(a, st, md);
+  Check(spare = 6, 'the checkers given back');
+  Check(Same(pc, p1), 'checked: the same payload (threads)');
+  Check(Same(CodecDecode(pc, 0, QWord(Length(a)), md), a), 'checked: back with the checked data');
+  CmBudget := nil;
+  pc := CodecEncodeChecked(a, st, md);
+  Check(Same(pc, p1), 'checked: the same payload (no thread)');
+  { the checked data of another length: refused }
+  SetLength(md, Length(md) - 1);
+  try
+    CodecDecode(pc, 0, QWord(Length(a)), md);
+    Check(False, 'checked data of another length refused');
+  except
+    on ECodec do ;
+  end;
+  { a small file (model 1), checked }
+  spare := 2; CmBudget := @spare;
+  d := Copy(a, 0, 300000);
+  pc := CodecEncodeChecked(d, st, md);
+  Check(Same(pc, CodecEncode(d, st)), 'checked, one stream: the same payload');
+  Check(Same(CodecDecode(pc, 0, QWord(Length(d)), md), d), 'checked, one stream: back');
+  spare := 3;
   CmBudget := nil;
   back := CodecDecode(p3, 0, QWord(Length(a)));
   Check(Same(back, a), 'back byte for byte (no thread)');

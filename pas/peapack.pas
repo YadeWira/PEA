@@ -18,7 +18,7 @@ unit peapack;
 
 interface
 
-uses SysUtils, peablake3, peaformat, peastage, pealimits;
+uses SysUtils, peablake3, peaformat, peastage, pealimits, peablocks;
 
 type
   { The header of a .pea (peaformat): what list and info show. }
@@ -137,18 +137,29 @@ begin
   Result := (Length(a) = Length(b)) and ((Length(a) = 0) or CompareMem(@a[0], @b[0], Length(a)));
 end;
 
+{ verify: the model's streams decoded back as they are coded (on a spare
+  thread when there is one: peablocks), then the whole .pea decoded with
+  what they gave, every other step run on its bytes, and compared. }
 function Pack(const original: TBytes; out pea: TBytes; verify: Boolean): TPackResult;
-var back: TBytes;
+var back, md: TBytes;
 begin
   pea := nil;
   Result := PackFail(ukOk);
   StageEnter(stEncode);
-  pea := PeaEncode(original, Result.stats);
+  if verify then begin
+    try
+      pea := PeaEncodeChecked(original, Result.stats, md);
+    except
+      on e: ECmCheck do
+        raise EPeaVerify.Create('the coded stream does not decode back to the input: ' + e.Message);
+    end;
+  end else
+    pea := PeaEncode(original, Result.stats);
   Result.stored := (pea[5] and PEA_FLAG_STORED) <> 0;
   if verify then begin
     StageEnter(stVerify);
     try
-      back := PeaDecode(pea);
+      if Result.stored then back := PeaDecode(pea) else back := PeaDecode(pea, md);
     except
       on e: EPeaFormat do
         raise EPeaVerify.Create('the coded stream does not decode back to the input: ' + e.Message);

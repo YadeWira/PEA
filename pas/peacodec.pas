@@ -53,8 +53,18 @@ type
   it through the model. }
 function CodecEncode(const a: TBytes; out st: TCodecStats): TBytes;
 
-{ The file a coded payload gives; at most cap bytes. Raises ECodec. }
+{ The same payload, with the model's streams checked as they are coded
+  (peablocks' CmCompressChecked: decoded back and compared). modelData is
+  what they decode to: CodecDecode can take it in place of decoding them
+  again, so that a check of the whole payload costs no second pass of the
+  model. Raises ECmCheck when a stream does not come back. }
+function CodecEncodeChecked(const a: TBytes; out st: TCodecStats; out modelData: TBytes): TBytes;
+
+{ The file a coded payload gives; at most cap bytes. Raises ECodec.
+  modelData, when given, is what the model's streams decode to, already
+  checked (CodecEncodeChecked): every other step runs on the payload. }
 function CodecDecode(const c: TBytes; first: SizeInt; cap: QWord): TBytes;
+function CodecDecode(const c: TBytes; first: SizeInt; cap: QWord; const modelData: TBytes): TBytes;
 
 implementation
 
@@ -180,7 +190,7 @@ type
     Stream: SizeInt;       { SEG_UPX: index in the streams }
   end;
 
-function CodecEncode(const a: TBytes; out st: TCodecStats): TBytes;
+function Encode(const a: TBytes; out st: TCodecStats; checked: Boolean; out modelData: TBytes): TBytes;
 var
   ss: TUpxStreams;
   b, data: TByteBuf;
@@ -275,17 +285,32 @@ begin
     E8E9Runs(data.d, nodes, True);
     if data.n > CmBlockTarget then begin
       bsz := CmBlockSize(data.n);
-      blocks := CmCompressBlocks(data.d, 0, data.n, bsz);
+      if checked then blocks := CmCompressBlocksChecked(data.d, 0, data.n, bsz)
+      else blocks := CmCompressBlocks(data.d, 0, data.n, bsz);
       b.PutVar(bsz);
       for i := 0 to High(blocks) do b.PutVar(Length(blocks[i]));
       for i := 0 to High(blocks) do b.PutBytes(blocks[i], 0, Length(blocks[i]));
     end else begin
-      cm := CmCompress(data.d, 0, data.n);
+      if checked then cm := CmCompressChecked(data.d, 0, data.n)
+      else cm := CmCompress(data.d, 0, data.n);
       b.PutBytes(cm, 0, Length(cm));
     end;
   end;
+  SetLength(data.d, data.n);
+  modelData := data.d;
   SetLength(b.d, b.n);
   Result := b.d;
+end;
+
+function CodecEncode(const a: TBytes; out st: TCodecStats): TBytes;
+var md: TBytes;
+begin
+  Result := Encode(a, st, False, md);
+end;
+
+function CodecEncodeChecked(const a: TBytes; out st: TCodecStats; out modelData: TBytes): TBytes;
+begin
+  Result := Encode(a, st, True, modelData);
 end;
 
 type
@@ -294,8 +319,30 @@ type
     CLen, ULen: QWord;
   end;
 
-function CodecDecode(const c: TBytes; first: SizeInt; cap: QWord): TBytes;
+type
+  TRepackRun = class
+    seg: array of TSeg;
+    dpos, opos: array of SizeInt;
+    bad: array of Boolean;
+    n: SizeInt;
+    data, outp: TBytes;
+    procedure One(k: SizeInt);
+  end;
+
+procedure TRepackRun.One(k: SizeInt);
+var re: TBytes;
+begin
+  re := nil;
+  with seg[k] do
+    if not UpxPack(Method, Level, Props, @data[dpos[k]], ULen, re) or (QWord(Length(re)) <> CLen) then
+      bad[k] := True
+    else
+      Move(re[0], outp[opos[k]], Length(re));
+end;
+
+function Decode(const c: TBytes; first: SizeInt; cap: QWord; const known: TBytes; useKnown: Boolean): TBytes;
 var
+  rp: TRepackRun;
   p: SizeInt;
   segs: array of TSeg;
   nseg, i: SizeInt;
@@ -380,9 +427,13 @@ begin
       if segs[i].CLen > QWord(Length(c) - p) then raise ECodec.Create('damaged: the payload ends early');
       Inc(p, SizeInt(segs[i].CLen));
     end;
-  if model = MODEL_CM then
-    data := CmDecompress(c, p, Length(c) - p, dlen)
-  else begin
+  if model = MODEL_CM then begin
+    if useKnown then begin
+      if QWord(Length(known)) <> dlen then raise ECodec.Create('the checked data is not the stream''s length');
+      data := Copy(known);
+    end else
+      data := CmDecompress(c, p, Length(c) - p, dlen);
+  end else begin
     bv := GetVar;
     if (bv < CM_BLOCK_MIN) or (bv > CM_BLOCK_MAX) then raise ECodec.Create('damaged: the block size');
     bsize := SizeInt(bv);
@@ -400,7 +451,11 @@ begin
       bpos[k] := p;
       Inc(p, blen[k]);
     end;
-    data := CmDecompressBlocks(c, bpos, blen, bsize, SizeInt(dlen));
+    if useKnown then begin
+      if QWord(Length(known)) <> dlen then raise ECodec.Create('the checked data is not the stream''s length');
+      data := Copy(known);
+    end else
+      data := CmDecompressBlocks(c, bpos, blen, bsize, SizeInt(dlen));
   end;
   nodes := nil;
   dp := 0;
@@ -414,25 +469,46 @@ begin
   SetLength(Result, total);
   o := 0;
   dp := 0;
-  re := nil;
-  for i := 0 to nseg - 1 do begin
-    if segs[i].Kind = SEG_STORE then begin
-      Move(c[sp], Result[o], segs[i].CLen);
-      Inc(sp, SizeInt(segs[i].CLen));
+  { the stored and plain segments here; the UPX streams rebuilt on the
+    threads peablocks can borrow, each into its own place }
+  rp := TRepackRun.Create;
+  try
+    SetLength(rp.seg, nseg); SetLength(rp.dpos, nseg); SetLength(rp.opos, nseg); SetLength(rp.bad, nseg);
+    rp.n := 0;
+    for i := 0 to nseg - 1 do begin
+      if segs[i].Kind = SEG_STORE then begin
+        Move(c[sp], Result[o], segs[i].CLen);
+        Inc(sp, SizeInt(segs[i].CLen));
+        Inc(o, segs[i].CLen);
+        Continue;
+      end;
+      if segs[i].Kind = SEG_RAW then begin
+        if segs[i].ULen > 0 then Move(data[dp], Result[o], segs[i].ULen);
+      end else begin
+        rp.seg[rp.n] := segs[i]; rp.dpos[rp.n] := dp; rp.opos[rp.n] := o;
+        Inc(rp.n);
+      end;
+      Inc(dp, segs[i].ULen);
       Inc(o, segs[i].CLen);
-      Continue;
     end;
-    if segs[i].Kind = SEG_RAW then begin
-      if segs[i].ULen > 0 then Move(data[dp], Result[o], segs[i].ULen);
-    end else begin
-      if not UpxPack(segs[i].Method, segs[i].Level, segs[i].Props, @data[dp], segs[i].ULen, re) or
-         (QWord(Length(re)) <> segs[i].CLen) then
-        raise ECodec.Create('damaged: a stream does not pack to its size');
-      Move(re[0], Result[o], Length(re));
-    end;
-    Inc(dp, segs[i].ULen);
-    Inc(o, segs[i].CLen);
+    rp.data := data;
+    rp.outp := Result;
+    ParallelFor(rp.n, @rp.One);
+    for i := 0 to rp.n - 1 do
+      if rp.bad[i] then raise ECodec.Create('damaged: a stream does not pack to its size');
+  finally
+    rp.Free;
   end;
+end;
+
+function CodecDecode(const c: TBytes; first: SizeInt; cap: QWord): TBytes;
+begin
+  Result := Decode(c, first, cap, nil, False);
+end;
+
+function CodecDecode(const c: TBytes; first: SizeInt; cap: QWord; const modelData: TBytes): TBytes;
+begin
+  Result := Decode(c, first, cap, modelData, True);
 end;
 
 end.

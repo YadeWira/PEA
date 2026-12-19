@@ -169,14 +169,20 @@ end;
   flag) or when the .pea is not smaller than a: the caller keeps a its own
   way. Also False for an empty file and one above MAX_ORIGINAL. }
 function EncodeVerified(const a: TBytes; out c: TBytes): Boolean;
-var st: TPeaStats; back: TBytes;
+var st: TPeaStats; back, md: TBytes;
 begin
   Result := False;
   c := nil;
   if (Length(a) = 0) or (QWord(Length(a)) > MAX_ORIGINAL) then Exit;
-  c := PeaEncode(a, st);
+  { the model's streams checked as they are coded, then the rest decoded
+    with what they gave (peapack's Pack does the same) }
+  try
+    c := PeaEncodeChecked(a, st, md);
+  except
+    on ECmCheck do Exit;
+  end;
   if (Length(c) < PEA_HEADER) or ((c[5] and PEA_FLAG_STORED) <> 0) or (Length(c) >= Length(a)) then Exit;
-  back := PeaDecode(c);
+  back := PeaDecode(c, md);
   Result := SameBytes(back, a);
 end;
 

@@ -25,7 +25,7 @@ unit peaupx;
 
 interface
 
-uses SysUtils, peanrv, pealzma;
+uses SysUtils, peanrv, pealzma, peablocks;
 
 const
   { UPX's method numbers (conf.h) }
@@ -293,8 +293,24 @@ begin
   s.Plain := nil;
 end;
 
+type
+  TCandRun = class
+    a: TBytes;
+    order: TBytes;
+    cands: array of TCand;
+    res: TUpxStreams;
+    ok: array of Boolean;
+    procedure One(k: SizeInt);
+  end;
+
+procedure TCandRun.One(k: SizeInt);
+begin
+  ok[k] := TryCand(a, cands[k], order, res[k]);
+end;
+
 function UpxFindStreams(const a: TBytes): TUpxStreams;
 var
+  run: TCandRun;
   hs: TUpxHeaders;
   order: TBytes;
   cands: array of TCand;
@@ -358,15 +374,32 @@ begin
     while (j >= 0) and (cands[j].Pos > c.Pos) do begin cands[j + 1] := cands[j]; Dec(j); end;
     cands[j + 1] := c;
   end;
-  n := 0; last := 0;
-  for i := 0 to nc - 1 do begin
-    if (i > 0) and (cands[i].Pos = cands[i - 1].Pos) then Continue;
-    if cands[i].Pos < last then Continue;
-    if not TryCand(a, cands[i], order, s) then Continue;
-    SetLength(Result, n + 1);
-    Result[n] := s;
-    Inc(n);
-    last := s.Pos + s.CLen;
+  { each candidate tried on its own (on the threads peablocks can borrow:
+    rebuilding a large LZMA stream takes seconds), then kept in file order
+    unless it overlaps one kept before: the same as one after the other }
+  run := TCandRun.Create;
+  try
+    run.a := a; run.order := order;
+    SetLength(run.cands, nc); SetLength(run.res, nc); SetLength(run.ok, nc);
+    m := 0;
+    for i := 0 to nc - 1 do begin
+      if (i > 0) and (cands[i].Pos = cands[i - 1].Pos) then Continue;
+      run.cands[m] := cands[i];
+      Inc(m);
+    end;
+    SetLength(run.cands, m); SetLength(run.res, m); SetLength(run.ok, m);
+    ParallelFor(m, @run.One);
+    n := 0; last := 0;
+    for i := 0 to m - 1 do begin
+      if run.cands[i].Pos < last then Continue;
+      if not run.ok[i] then Continue;
+      SetLength(Result, n + 1);
+      Result[n] := run.res[i];
+      Inc(n);
+      last := run.res[i].Pos + run.res[i].CLen;
+    end;
+  finally
+    run.Free;
   end;
 end;
 

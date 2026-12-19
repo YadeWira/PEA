@@ -50,6 +50,27 @@ function CmBlockSize(len: SizeInt): SizeInt;
   (the last one what is left). }
 function CmCompressBlocks(const src: TBytes; first, len, block: SizeInt): TBlockStreams;
 
+type
+  ECmCheck = class(Exception);
+
+{ CmCompress, checked: the stream decoded back (as CmDecompress does) and
+  compared with the input, on a borrowed thread while it is coded when
+  there is one, after it on this thread otherwise. Raises ECmCheck when
+  it does not come back. }
+function CmCompressChecked(const src: TBytes; first, len: SizeInt): TBytes;
+
+{ CmCompressBlocks, each block checked the same way. }
+function CmCompressBlocksChecked(const src: TBytes; first, len, block: SizeInt): TBlockStreams;
+
+type
+  TIndexProc = procedure(k: SizeInt) of object;
+
+{ proc(0) .. proc(n - 1), on this thread and on what it can borrow, in any
+  order: each has to touch only its own k's state. An exception in one
+  stops the others at their next k and is raised here (its class and
+  message in the text; EOutOfMemory as itself). }
+procedure ParallelFor(n: SizeInt; proc: TIndexProc);
+
 { outLen bytes from the blocks' CM streams: block k is c[pos[k]..pos[k]+
   clen[k]) and gives block bytes (the last one what is left). As
   CmDecompress, a damaged stream gives other bytes, never a fault. }
@@ -61,6 +82,7 @@ implementation
 type
   TBlockRun = class
     decoding: Boolean;
+    checked: Boolean;        { encoding: each block decoded back and compared }
     src: TBytes;            { encoding: the data; decoding: the streams }
     first, len, block: SizeInt;
     n: SizeInt;
@@ -71,6 +93,8 @@ type
     failed: Boolean;
     failOOM: Boolean;
     failMsg: string;
+    budget: PLongInt;        { the caller's CmBudget, for the helpers' own borrowing }
+    forProc: TIndexProc;     { ParallelFor's: in place of a block }
     procedure One(k: SizeInt);
     procedure Loop;
   end;
@@ -83,12 +107,14 @@ type
 procedure TBlockRun.One(k: SizeInt);
 var p, m: SizeInt; d: TBytes;
 begin
+  if Assigned(forProc) then begin forProc(k); Exit; end;
   p := k * block;
   m := len - p;
   if m > block then m := block;
-  if not decoding then
-    streams[k] := CmCompress(src, first + p, m)
-  else begin
+  if not decoding then begin
+    if checked then streams[k] := CmCompressChecked(src, first + p, m)
+    else streams[k] := CmCompress(src, first + p, m);
+  end else begin
     d := CmDecompress(src, pos[k], clen[k], m);
     Move(d[0], outp[p], m);
   end;
@@ -117,6 +143,9 @@ end;
 
 procedure THelper.Execute;
 begin
+  { a threadvar starts nil on a new thread: the helper borrows (a checker
+    for its blocks) from the same count as its caller }
+  CmBudget := run.budget;
   run.Loop;
 end;
 
@@ -127,6 +156,7 @@ begin
   helpers := nil;
   h := 0;
   budget := CmBudget;
+  r.budget := budget;
   if (budget <> nil) and (r.n > 1) then begin
     SetLength(helpers, r.n - 1);
     while h < r.n - 1 do begin
@@ -152,6 +182,7 @@ begin
   if h > 0 then InterLockedExchangeAdd(budget^, h);
   if r.failed then begin
     if r.failOOM then raise EOutOfMemory.Create(r.failMsg);
+    if Pos(ECmCheck.ClassName + ':', r.failMsg) = 1 then raise ECmCheck.Create(r.failMsg);
     raise Exception.Create('a block of the model: ' + r.failMsg);
   end;
 end;
@@ -165,6 +196,98 @@ function CmBlockSize(len: SizeInt): SizeInt;
 begin
   Result := (len + BlockCount(len, CmBlockTarget) - 1) div BlockCount(len, CmBlockTarget);
   if Result < CM_BLOCK_MIN then Result := CM_BLOCK_MIN;
+end;
+
+type
+  TChecker = class(TJoinThread)
+    pipe: ^TCmPipe;
+    outLen: SizeInt;
+    expect: PByte;
+    same: Boolean;
+    failMsg: string;
+    procedure Execute; override;
+  end;
+
+procedure TChecker.Execute;
+begin
+  try
+    same := CmDecodeCheck(pipe^, outLen, expect);
+  except
+    on e: Exception do begin same := False; failMsg := e.ClassName + ': ' + e.Message; end;
+  end;
+end;
+
+{ one spare thread taken from the budget, or False }
+function Borrow: Boolean;
+var budget: PLongInt; v: LongInt;
+begin
+  Result := False;
+  budget := CmBudget;
+  if budget = nil then Exit;
+  repeat
+    v := budget^;
+    if v <= 0 then Exit;
+  until InterLockedCompareExchange(budget^, v - 1, v) = v;
+  Result := True;
+end;
+
+function CmCompressChecked(const src: TBytes; first, len: SizeInt): TBytes;
+var pipe: TCmPipe; chk: TChecker; d: TBytes;
+begin
+  chk := nil;
+  if (len > 0) and Borrow then begin
+    CmPipeInit(pipe, len);
+    try
+      try
+        chk := TChecker.Create(True);
+      except
+        on EThread do chk := nil;
+      end;
+      if chk <> nil then begin
+        chk.pipe := @pipe; chk.outLen := len; chk.expect := @src[first];
+        chk.Start;
+        try
+          CmCompressPipe(src, first, len, pipe);
+        finally
+          { the checker ends: it has the whole stream, or stops at a byte
+            that is not the same }
+          if not pipe.done then begin pipe.done := True; RTLEventSetEvent(pipe.ev); end;
+          chk.Join;
+        end;
+        if chk.failMsg <> '' then raise Exception.Create('the model''s checker: ' + chk.failMsg);
+        if not chk.same then raise ECmCheck.Create('the model''s stream does not decode back to its input');
+        Result := CmPipeBytes(pipe);
+      end;
+    finally
+      chk.Free;
+      CmPipeDone(pipe);
+      InterLockedIncrement(CmBudget^);
+    end;
+    if chk <> nil then Exit;
+  end;
+  { no thread to borrow: one after the other }
+  Result := CmCompress(src, first, len);
+  d := CmDecompress(Result, 0, Length(Result), len);
+  if (len > 0) and not CompareMem(@d[0], @src[first], len) then
+    raise ECmCheck.Create('the model''s stream does not decode back to its input');
+end;
+
+function CmCompressBlocksChecked(const src: TBytes; first, len, block: SizeInt): TBlockStreams;
+var r: TBlockRun;
+begin
+  r := TBlockRun.Create;
+  try
+    r.decoding := False;
+    r.checked := True;
+    r.src := src; r.first := first; r.len := len; r.block := block;
+    r.n := BlockCount(len, block);
+    SetLength(r.streams, r.n);
+    r.next := 0;
+    RunBlocks(r);
+    Result := r.streams;
+  finally
+    r.Free;
+  end;
 end;
 
 function CmCompressBlocks(const src: TBytes; first, len, block: SizeInt): TBlockStreams;
@@ -201,6 +324,21 @@ begin
     r.next := 0;
     RunBlocks(r);
     Result := r.outp;
+  finally
+    r.Free;
+  end;
+end;
+
+procedure ParallelFor(n: SizeInt; proc: TIndexProc);
+var r: TBlockRun;
+begin
+  if n <= 0 then Exit;
+  r := TBlockRun.Create;
+  try
+    r.forProc := proc;
+    r.n := n;
+    r.next := 0;
+    RunBlocks(r);
   finally
     r.Free;
   end;

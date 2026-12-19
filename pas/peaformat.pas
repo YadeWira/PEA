@@ -47,9 +47,17 @@ type
   compares before writing anything. }
 function PeaEncode(const a: TBytes; out st: TPeaStats): TBytes;
 
+{ The same .pea, with the model's streams checked as they are coded
+  (peacodec's CodecEncodeChecked); modelData is what they decode to, for
+  PeaDecode's check of the rest (nil when the .pea is stored). }
+function PeaEncodeChecked(const a: TBytes; out st: TPeaStats; out modelData: TBytes): TBytes;
+
 { The original file. Raises EPeaFormat on a damaged or foreign input;
-  checks the size and the BLAKE3 stored in the header. }
+  checks the size and the BLAKE3 stored in the header. With modelData
+  (from PeaEncodeChecked), the model's streams are not decoded again:
+  every other step is. }
 function PeaDecode(const c: TBytes): TBytes;
+function PeaDecode(const c: TBytes; const modelData: TBytes): TBytes;
 
 function PeaIsPea(const c: TBytes): Boolean;
 
@@ -81,12 +89,14 @@ begin
             (c[2] = PEA_MAGIC[2]) and (c[3] = PEA_MAGIC[3]);
 end;
 
-function PeaEncode(const a: TBytes; out st: TPeaStats): TBytes;
+function Encode(const a: TBytes; out st: TPeaStats; checked: Boolean; out modelData: TBytes): TBytes;
 var h: THash16; i: Integer; payload: TBytes; cst: TCodecStats;
 begin
   st := Default(TPeaStats);
+  modelData := nil;
   h := Blake3_128(a);
-  payload := CodecEncode(a, cst);
+  if checked then payload := CodecEncodeChecked(a, cst, modelData)
+  else payload := CodecEncode(a, cst);
   { the model does not always win (data already compressed, tiny files) }
   if Length(payload) >= Length(a) then payload := nil;
   if payload = nil then begin
@@ -104,9 +114,21 @@ begin
   if payload = nil then Result[5] := PEA_FLAG_STORED;
   Wr64(Result, 6, QWord(Length(a)));
   for i := 0 to 15 do Result[14 + i] := h[i];
+  if payload = nil then modelData := nil;
 end;
 
-function PeaDecodeData(const c: TBytes; cap: QWord): TBytes;
+function PeaEncode(const a: TBytes; out st: TPeaStats): TBytes;
+var md: TBytes;
+begin
+  Result := Encode(a, st, False, md);
+end;
+
+function PeaEncodeChecked(const a: TBytes; out st: TPeaStats; out modelData: TBytes): TBytes;
+begin
+  Result := Encode(a, st, True, modelData);
+end;
+
+function DecodeData(const c: TBytes; cap: QWord; const known: TBytes; useKnown: Boolean): TBytes;
 begin
   if not PeaIsPea(c) then raise EPeaFormat.Create('not a .pea file');
   if c[4] <> PEA_FORMAT then
@@ -115,6 +137,7 @@ begin
   if (c[5] and not PEA_FLAG_STORED) <> 0 then raise EPeaFormat.Create('damaged header (flags)');
   if (c[5] and PEA_FLAG_STORED) = 0 then begin
     try
+      if useKnown then Exit(CodecDecode(c, PEA_HEADER, cap, known));
       Exit(CodecDecode(c, PEA_HEADER, cap));
     except
       on e: ECodec do raise EPeaFormat.Create(e.Message);
@@ -124,17 +147,32 @@ begin
   Result := Copy(c, PEA_HEADER, Length(c) - PEA_HEADER);
 end;
 
-function PeaDecode(const c: TBytes): TBytes;
+function PeaDecodeData(const c: TBytes; cap: QWord): TBytes;
+begin
+  Result := DecodeData(c, cap, nil, False);
+end;
+
+function Decode(const c: TBytes; const known: TBytes; useKnown: Boolean): TBytes;
 var size: QWord; h, actual: THash16; i: Integer;
 begin
   if not PeaIsPea(c) then raise EPeaFormat.Create('not a .pea file');
   size := Rd64(c, 6);
   for i := 0 to 15 do h[i] := c[14 + i];
-  Result := PeaDecodeData(c, size);
+  Result := DecodeData(c, size, known, useKnown);
   if QWord(Length(Result)) <> size then raise EPeaFormat.Create('damaged: the size differs from the declared one');
   actual := Blake3_128(Result);
   if not CompareMem(@actual[0], @h[0], SizeOf(THash16)) then
     raise EPeaFormat.Create('damaged: the BLAKE3-128 differs from the declared one');
+end;
+
+function PeaDecode(const c: TBytes): TBytes;
+begin
+  Result := Decode(c, nil, False);
+end;
+
+function PeaDecode(const c: TBytes; const modelData: TBytes): TBytes;
+begin
+  Result := Decode(c, modelData, True);
 end;
 
 end.
