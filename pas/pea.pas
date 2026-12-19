@@ -25,14 +25,14 @@ program pea;
 uses
   {$ifdef UNIX} cthreads, BaseUnix, {$endif}
   {$ifdef MSWINDOWS} Windows, {$endif}
-  SysUtils, Classes, peablake3, peaformat, peapack, peafs, peathread, pealimits, peablocks,
+  SysUtils, Classes, peablake3, peaformat, peapack, peafs, peathread, pealimits, peablocks, peaexe,
   { the commands for reporting and checking (doc/CLI.md); each format's
     info provider registers itself, the .pea's first (a stored .pea holds
     the file as it is) }
   peastage, peainfo, peainfopea, peainfoexe, peasysinfo, peareport, peabench, peaselftest;
 
 type
-  TCommand = (cmNone, cmCompress, cmExtract, cmList, cmTest, cmInfo, cmReport, cmBench, cmSelftest);
+  TCommand = (cmNone, cmCompress, cmExtract, cmList, cmTest, cmInfo, cmReport, cmBench, cmSelftest, cmExe);
 
 var
   command: TCommand;
@@ -206,7 +206,9 @@ begin
   Writeln('pea ', PEA_VERSION, ' - lossless recompression of executables (UPX-packed or not)');
   Writeln;
   Writeln('usage: pea a [options] FILE...      compress: NAME -> NAME.pea');
-  Writeln('       pea x [options] FILE...      extract:  NAME.pea -> NAME');
+  Writeln('       pea x [options] FILE...      extract:  NAME.pea -> NAME (and NAME.pex -> NAME)');
+  Writeln('       pea exe [options] FILE...    pack a program into one that still runs: NAME -> NAME.pex');
+  Writeln('                                    (Linux x86-64; pea x gives the original back byte for byte)');
   Writeln('       pea list FILE...             show what each .pea holds');
   Writeln('       pea t FILE...                test each .pea: extract and verify, write nothing');
   Writeln('       pea info FILE...             the structure of each file, and what PEA does with it');
@@ -340,7 +342,8 @@ begin
   else if a = 'report' then command := cmReport
   else if a = 'bench' then command := cmBench
   else if a = 'selftest' then command := cmSelftest
-  else UsageError('unknown command "' + a + '": a, x, list, t, info, report, bench or selftest');
+  else if a = 'exe' then command := cmExe
+  else UsageError('unknown command "' + a + '": a, x, exe, list, t, info, report, bench or selftest');
   onlyFiles := False;
   i := i + 1;
   while i <= ArgCount do begin
@@ -391,9 +394,9 @@ begin
   if (command in [cmList, cmTest, cmInfo, cmBench, cmSelftest]) and ((outArg <> '') or (outDir <> '')) then
     UsageError(args[CommandIndex] + ' writes nothing');
   if noVerify and (command <> cmCompress) then UsageError('--no-verify is for a');
-  if stats and not (command in [cmCompress, cmExtract, cmTest]) then UsageError('--stats is for a, x and t');
-  if jsonOut and not (command in [cmCompress, cmExtract, cmTest, cmInfo, cmList]) then
-    UsageError('--json is for a, x, t, info and list');
+  if stats and not (command in [cmCompress, cmExtract, cmTest, cmExe]) then UsageError('--stats is for a, x, t and exe');
+  if jsonOut and not (command in [cmCompress, cmExtract, cmTest, cmInfo, cmList, cmExe]) then
+    UsageError('--json is for a, x, t, exe, info and list');
   if withFile and (command <> cmReport) then UsageError('--with-file is for report');
   if withFile and (inputs.Count = 0) then UsageError('--with-file copies the FILE of the report: give one');
   if runsGiven and (command <> cmBench) then UsageError('-r is for bench');
@@ -403,7 +406,8 @@ begin
     report write, but only their own files (bench in a directory of its own) }
   if (cleanTemps or not SyncToDisk) and (command in [cmList, cmTest, cmInfo, cmSelftest]) then
     UsageError(args[CommandIndex] + ' writes nothing');
-  if cleanTemps and not (command in [cmCompress, cmExtract]) then UsageError('--clean-temps is for a and x');
+  if cleanTemps and not (command in [cmCompress, cmExtract, cmExe]) then UsageError('--clean-temps is for a, x and exe');
+  if keepCorrupt and (command = cmExe) then UsageError('--keep-corrupt is for x');
   if (command = cmReport) and (outDir <> '') then UsageError('report: -o names the report');
   if (command = cmReport) and (inputs.Count > 1) then UsageError('report takes one file');
   if (command = cmSelftest) and (inputs.Count > 0) then UsageError('selftest takes no files: its samples are inside');
@@ -456,16 +460,27 @@ begin
   else Result := IncludeTrailingPathDelimiter(dir) + name;
 end;
 
+const
+  { a packed program's name: the original's and this }
+  EXE_EXT = '.pex';
+
 { The name x gives what a .pea holds: the .pea's own name without its
   .pea (any case): report.pdf.pea -> report.pdf. A .pea keeps no name nor
   extension of its own. A file not named *.pea gets .out added. }
 function XName(const f: string): string;
-var name: string;
+var name, ext: string;
 begin
   name := ExtractFileName(f);
-  if (LowerCase(ExtractFileExt(name)) = '.pea') and (Length(name) > 4) then
+  ext := LowerCase(ExtractFileExt(name));
+  if ((ext = '.pea') or (ext = EXE_EXT)) and (Length(name) > 4) then
     Result := Copy(name, 1, Length(name) - 4)
   else Result := name + '.out';
+end;
+
+{ The name pea exe gives the packed program of f: app -> app.pex }
+function EName(const f: string): string;
+begin
+  Result := ExtractFileName(f) + EXE_EXT;
 end;
 
 { The name a gives the .pea of f }
@@ -676,20 +691,24 @@ begin
   if whole > 0 then Result := DotNumber(100 * part / whole, 2) + '%' else Result := '-';
 end;
 
-procedure CompressDone(const f, path: string; origLen: Int64; const pea: TBytes; const note: string);
+procedure CompressDone(const f, path: string; origLen: Int64; const pea: TBytes; const note: string;
+  exe: Boolean = False);
+var stored: string;
 begin
+  { a packed program has no .pea header: never "stored" }
+  if exe then stored := '' else stored := StoredNote(pea);
   CurJob^.outBytes := Length(pea);
   JobNode.Str('output', path);
   JobNode.Num('original_size', origLen);
   JobNode.Num('pea_size', Length(pea));
   { an empty file is taken too: no ratio then }
   if origLen > 0 then JobNode.Fixed('ratio_percent', 100 * Length(pea) / origLen);
-  JobNode.Bool('stored', StoredNote(pea) <> '');
+  JobNode.Bool('stored', stored <> '');
   if not quiet then
     Say(f + ' -> ' + path + '  ' + Human(origLen) + ' -> ' + Human(Length(pea)) +
         '  ' + Percent(Length(pea), origLen) +
         { the codec would not have made it smaller }
-        StoredNote(pea) + note);
+        stored + note);
 end;
 
 procedure ExtractDone(const f, path: string; const orig: TBytes; peaLen: Int64);
@@ -806,10 +825,57 @@ begin
   StatsOf;
 end;
 
+{ a program's permissions to its packed form, or back: on Unix the
+  output takes the input's mode (an executable stays one) }
+procedure CopyMode(const src, dst: string);
+{$ifdef UNIX}
+var st: Stat;
+begin
+  if dryRun then Exit;
+  if fpStat(PChar(src), st) = 0 then fpChmod(PChar(dst), st.st_mode and &7777);
+end;
+{$else}
+begin
+end;
+{$endif}
+
+{ pea exe: the program packed into one that runs (peaexe), checked }
+procedure ExeOne(const f: string);
+var d, pk: TBytes; path, why: string;
+begin
+  if not ReadWhole(f, d) then Exit;
+  if PeaIsPea(d) then begin Fail(f + ': a .pea, not a program (pea x gives the program back)'); Exit; end;
+  StageEnter(stEncode);
+  if not ExePack(d, pk, why) then begin StageEnter(stNone); Fail(f + ': ' + why); Exit; end;
+  StageEnter(stNone);
+  path := OutputPath(f, EName(f));
+  if Save(path, pk, Blake3_128(pk)) then begin
+    CopyMode(f, path);
+    CompressDone(f, path, Length(d), pk, '', True);
+  end;
+  StatsOf;
+end;
+
+{ x of a program packed by pea exe: the original, its hash checked }
+procedure ExtractExe(const f: string; const d: TBytes);
+var orig: TBytes; path, why: string;
+begin
+  StageEnter(stDecode);
+  if not ExeUnpack(d, maxOutput, orig, why) then begin StageEnter(stNone); Fail(f + ': ' + why); Exit; end;
+  StageEnter(stNone);
+  path := OutputPath(f, XName(f));
+  if Save(path, orig, Blake3_128(orig)) then begin
+    CopyMode(f, path);
+    ExtractDone(f, path, orig, Length(d));
+  end;
+  StatsOf;
+end;
+
 procedure ExtractOne(const f: string);
 var d, orig: TBytes; r: TPackResult; path: string; h: THash16;
 begin
   if not ReadWhole(f, d) then Exit;
+  if not PeaIsPea(d) and ExeIsPacked(d) then begin ExtractExe(f, d); Exit; end;
   r := Unpack(d, maxOutput, orig, h);
   { a size that does not match is kept only with --keep-corrupt }
   if (r.err = ukSizeMismatch) and (not keepCorrupt or (orig = nil)) then begin Fail(f + ': ' + r.Text); Exit; end;
@@ -836,9 +902,20 @@ end;
 
 { t: what x does, without writing: the size and the hash checked }
 procedure TestOne(const f: string);
-var d, orig: TBytes; r: TPackResult; h: THash16;
+var d, orig: TBytes; r: TPackResult; h: THash16; why: string;
 begin
   if not ReadWhole(f, d) then Exit;
+  if not PeaIsPea(d) and ExeIsPacked(d) then begin
+    StageEnter(stDecode);
+    if not ExeUnpack(d, maxOutput, orig, why) then begin StageEnter(stNone); Fail(f + ': FAILED: ' + why); Exit; end;
+    StageEnter(stNone);
+    CurJob^.outBytes := Length(orig);
+    JobNode.Num('original_size', Length(orig));
+    JobNode.Num('pea_size', Length(d));
+    if not quiet then Say(f + ': OK  ' + Human(Length(orig)) + ', packed program: size and BLAKE3-128 verified');
+    StatsOf;
+    Exit;
+  end;
   if not PeaIsPea(d) then begin Fail(f + ': FAILED: not a .pea file'); Exit; end;
   r := Unpack(d, maxOutput, orig, h);
   StageEnter(stNone);
@@ -935,6 +1012,7 @@ begin
       case command of
         cmCompress: CompressOne(jobs[k].name);
         cmExtract: ExtractOne(jobs[k].name);
+        cmExe: ExeOne(jobs[k].name);
         cmList: ListOne(jobs[k].name);
         cmTest: TestOne(jobs[k].name);
         cmInfo: InfoOne(jobs[k].name);
@@ -1186,10 +1264,11 @@ begin
     name): taken here, in the order of the inputs, so it is always the later
     one that fails. An input that is not there takes nothing: it fails on
     its own, and must not take a later one down. }
-  if command in [cmCompress, cmExtract] then
+  if command in [cmCompress, cmExtract, cmExe] then
     for i := 0 to High(jobs) do if FileExists(jobs[i].name) then begin
       CurJob := @jobs[i];
       if command = cmCompress then path := OutputPath(jobs[i].name, AName(jobs[i].name))
+      else if command = cmExe then path := OutputPath(jobs[i].name, EName(jobs[i].name))
       else path := OutputPath(jobs[i].name, XName(jobs[i].name));
       Claim(path);
     end;

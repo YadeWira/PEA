@@ -2,7 +2,8 @@
 
 ```
 pea a [options] FILE...     compress:  app.exe -> app.exe.pea
-pea x [options] FILE...     extract:   app.exe.pea -> app.exe
+pea x [options] FILE...     extract:   app.exe.pea -> app.exe (and app.pex -> app)
+pea exe [options] FILE...   pack a program into one that still runs: app -> app.pex
 pea list FILE...            what each .pea holds: original size, stored size, hash
 pea t FILE...               test each .pea: extract and verify in memory, write nothing
 pea info FILE...            the structure of each file, and what PEA does with it
@@ -18,7 +19,8 @@ model); this page says what PEA does and where it differs.
 **Names.** A `.pea` does not store the original's extension: `a` appends
 `.pea` to the whole name (`app.exe` -> `app.exe.pea`) and `x` removes it
 (`app.exe.pea` -> `app.exe`). A name that does not end in `.pea` gets
-`.out` when extracted.
+`.out` when extracted. `exe` appends `.pex` (`app` -> `app.pex`); `x` takes
+a `.pex` off the same way.
 
 **Any file.** `a` takes any file. Executables are what the model is made
 for, but anything goes through it; a file whose coded form would not be
@@ -26,6 +28,22 @@ smaller is stored as it is: the `.pea` is then the file and a 30-byte
 header. A file packed by UPX has its streams unpacked first when PEA can
 rebuild them byte for byte (UCL's NRV2B/2D/2E and the LZMA SDK's, as UPX
 uses them); the others stay as their bytes.
+
+**The two modes.** `a` makes a `.pea`: the smallest form, which `x` turns
+back into the file. `exe` makes a `.pex`: a program that still runs, packed,
+for when you want to keep running it rather than store it. The `.pea` is
+smaller; the `.pex` is a program. Both come back byte for byte (`x` restores
+a `.pex` too, by its trailer). See `doc/FORMAT.md` for the `.pex` layout.
+
+**`pea exe`** packs a Linux x86-64 program (an ELF executable, `ET_EXEC` or
+a PIE) into one that decompresses itself into memory and runs, with no
+temporary file on the disk. It does not need to beat `a` or UPX on size: a
+`.pex` carries a small loader, so it is larger than the `.pea`, but it
+starts faster than a UPX-packed program and `pea x` gives the original back
+byte for byte, which UPX's `-d` does not guarantee. The packed program is
+checked at pack time (decoded and compared) before it is written. A program
+that reads its own path sees a `/memfd:...` path, not the file's: it runs
+from memory. Other platforms are not packed yet.
 
 | switch | what it does |
 |---|---|
@@ -37,11 +55,11 @@ uses them); the others stay as their bytes.
 | `--keep-corrupt` | `x`: an output that does not verify stays as `NAME.corrupt` |
 | `--no-verify` | `a`: do not decompress the stream to check it before writing (faster; a codec bug would then only show when extracting, where the hash catches it). The `.pea` is the same byte for byte |
 | `--no-sync` | do not wait for each output to reach the disk before it takes its name; after a power cut an output may be empty or missing |
-| `--clean-temps` | `a`, `x`: delete the temporaries an interrupted run left in the directories this run writes to: only PEA's (`.pea-tmp-PID-N`), only regular files, only older than an hour, never one whose process is still running |
+| `--clean-temps` | `a`, `x`, `exe`: delete the temporaries an interrupted run left in the directories this run writes to: only PEA's (`.pea-tmp-PID-N`), only regular files, only older than an hour, never one whose process is still running |
 | `-n`, `--dry-run` | do everything but write |
 | `-q`, `--quiet` | only errors |
-| `--stats` | `a`, `x`, `t`: where each file's time went (read, encode, verify, decode, hash, write) |
-| `--json` | `a`, `x`, `t`, `info`, `list`: one JSON object a line for each file, in the order of the inputs, then `{"summary": ...}` |
+| `--stats` | `a`, `x`, `t`, `exe`: where each file's time went (read, encode, verify, decode, hash, write) |
+| `--json` | `a`, `x`, `t`, `exe`, `info`, `list`: one JSON object a line for each file, in the order of the inputs, then `{"summary": ...}` |
 | `--cpu=PATH` | accepted for the family's scripts: PEA has one path, `plain`; any other is refused (exit 2) |
 | `-o REPORT` | `report`: the file the report goes to (never over an existing one) |
 | `--with-file` | `report`: also copy FILE beside the report as `pea-report-NAME`, to attach if you choose to (without FILE: exit 2) |

@@ -20,7 +20,7 @@ mkdir -p "$OUT/rel" "$OUT/tests/u"
 $FPC -B -O3 -dPEA_FAST -Fu"$HERE/pas" -FU"$OUT/rel" -o"$OUT/pea$EXE" "$HERE/pas/pea.pas" > "$OUT/fpc.log" 2>&1 \
   || { cat "$OUT/fpc.log"; exit 1; }
 cp "$OUT/fpc.log" "$OUT/fpc-pea.log"
-for t in test_blake3 test_format test_nrv test_lzma test_blocks; do
+for t in test_blake3 test_format test_nrv test_lzma test_blocks test_exe; do
   $FPC -O1 -Fu"$HERE/pas" -Fi"$HERE/pas" -FU"$OUT/tests/u" -o"$OUT/tests/$t$EXE" "$HERE/pas/tests/$t.pas" > "$OUT/fpc.log" 2>&1 \
     || { cat "$OUT/fpc.log"; exit 1; }
 done

@@ -87,6 +87,9 @@ var
     both to the system: faster on a real disk, but a power cut may leave an
     output empty or missing. Set once, before any write. }
   SyncToDisk: Boolean = True;
+  { The mode a new file is created with on Unix, before the umask: &666;
+    pea exe writes programs, &777. Set once, before any write. }
+  NewFileMode: LongWord = &666;
 
 { Exposed for the tests. Path::parent; False at the root or with an empty path. }
 function Parent(const p: RawByteString; out q: RawByteString): Boolean;
@@ -306,7 +309,7 @@ end;
 type TFileHandle = cint;
 function CreateNew(const p: RawByteString; out f: TFileHandle): Boolean;
 begin
-  f := fpOpen(PChar(p), O_WRONLY or O_CREAT or O_EXCL or O_CLOEXEC_, &666);
+  f := fpOpen(PChar(p), O_WRONLY or O_CREAT or O_EXCL or O_CLOEXEC_, NewFileMode);
   Result := f >= 0;
 end;
 function WriteAll(f: TFileHandle; const data: TBytes): Boolean;

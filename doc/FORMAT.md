@@ -110,3 +110,54 @@ a segment kind, method, level, props or flags value not listed above, a
 declared size or data length beyond what the original's declared size
 allows, and a payload that ends early. `x` and `t` also refuse a declared
 original above `--max-output` (256 MiB by default) before decoding.
+
+## The runnable form (`.pex`, `pea exe`), since 0.0.2
+
+`pea exe` writes a program that is still a program. Linux x86-64 only for
+now. The file is the loader, then the payload, then a 64-byte trailer:
+
+```
+[ loader (an ELF x86-64 executable) | payload | 64-byte trailer ]
+```
+
+The loader is `pas/stub/linux_x64.c`, built by `scripts/mkstub.sh` and
+embedded in the `pea` binary (`pas/peastub.inc`), so any build of `pea`
+writes the same loader. It reads the trailer at the end of itself
+(`/proc/self/exe`), decodes the payload into a memory file (`memfd_create`)
+and runs it (`execveat`), with no file on the disk.
+
+The payload is the whole original: E8/E9 (the same transform as a `.pea`'s)
+over it, then **PXL1**, a byte-oriented LZ made to decode fast:
+
+- a token byte: the high nibble is a literal count, the low nibble is a
+  match length minus 4; a nibble of 15 means the count goes on in
+  following bytes, each adding its value, a 255 meaning "and more";
+- that many literal bytes;
+- then, unless the output is already complete, a match: its offset as
+  LEB128 (7 bits a byte, low first, the high bit meaning "more"; never 0),
+  or a single 0 byte for "the last offset used" (a repeat); its length is
+  the low nibble (with its continuation bytes) plus 4.
+
+The stream ends when the original's declared size is reached, right after
+a token's literals; the last token has no match. Every byte of the
+payload must be used.
+
+The trailer, little-endian:
+
+| offset | size | field |
+|---|---|---|
+| 0 | 8 | magic `50 45 41 45 58 45 1A 01` (`PEAEXE\x1A\x01`) |
+| 8 | 8 | the original's size |
+| 16 | 8 | the payload's size |
+| 24 | 8 | the payload's offset from the file's start |
+| 32 | 4 | flags (bit 0: E8/E9 was applied) |
+| 36 | 4 | method (1: PXL1) |
+| 40 | 16 | the original's BLAKE3-128 |
+| 56 | 8 | zero |
+
+`pea x` and `pea t` recognise a `.pex` by this trailer, decode the payload,
+undo E8/E9 and check the size and BLAKE3-128: the original comes back byte
+for byte. A reader refuses (never faults on) an unknown method, a flags
+value with other bits set, a payload whose place does not fit the file, an
+empty declared original, one above `--max-output`, or bytes whose hash
+differs.

@@ -28,6 +28,22 @@ done
 echo "every sample back"
 # the model in blocks: its payload goes into hash.txt with the samples'
 "$T/test_blocks" "$D/blocks.payload" | tail -1
+# the runnable mode (pea exe): on Linux x86-64, pack a real program (the
+# test binary itself), run it, and check pea x gives it back byte for byte.
+# Elsewhere only test_exe runs (the loader is this platform's, so a .pex
+# runs only on Linux x86-64).
+if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && ! { [ -n "${CC:-}" ] && case "$CC $FPC" in *-m32*|*i386*) true ;; *) false ;; esac; }; then
+  E="$OUT/exe"; rm -rf "$E"; mkdir -p "$E"
+  cp "$T/test_blake3" "$E/prog"
+  OUT_BEFORE=$("$E/prog" pas/tests/kat.txt | tail -1)
+  "$OUT/pea" exe -q --no-sync "$E/prog" -o "$E/prog.pex"
+  [ -x "$E/prog.pex" ] || { echo "FAIL: pea exe output is not executable"; exit 1; }
+  OUT_AFTER=$("$E/prog.pex" pas/tests/kat.txt | tail -1)
+  [ "$OUT_BEFORE" = "$OUT_AFTER" ] || { echo "FAIL: the packed program runs differently"; exit 1; }
+  "$OUT/pea" x -q --no-sync "$E/prog.pex" -o "$E/back"
+  cmp -s "$E/prog" "$E/back" || { echo "FAIL: pea x does not restore the packed program"; exit 1; }
+  echo "pea exe: a packed program runs and restores exactly"
+fi
 echo "== libpea"
 # a C compiler given by its full path (MSYS2's MinGW-w64 gcc on Windows)
 # needs its own folder on PATH for its DLLs and its cc1/as; without it, it

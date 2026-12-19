@@ -14,7 +14,13 @@ it byte for byte on extraction.
 ```sh
 pea a app.exe            # -> app.exe.pea, about 80% smaller (Linux programs)
 pea x app.exe.pea        # -> app.exe, the same file byte for byte
+pea exe app              # -> app.pex, a smaller program that still runs (Linux x86-64)
+pea x app.pex            # -> app, the original byte for byte
 ```
+
+Two modes: `a` gives a `.pea`, the smallest form, to store or send; `exe`
+gives a `.pex`, a program that decompresses itself into memory and runs,
+like UPX but faster to start and always reversible byte for byte.
 
 The original comes back **byte for byte**, and nothing is written under an
 output's name unless it verified: compressing decompresses the result and
@@ -102,6 +108,23 @@ most of the bytes are already compressed (installers), zpaq -m5 is 0.2
 points smaller. It is also the slowest to compress (it
 decompresses everything again to verify) and, after zpaq, to decompress:
 about 0.2-0.5 MB/s a thread.
+
+### The runnable mode against UPX
+
+`pea exe` against UPX 5.0.2 on the same 40 Linux programs; every packed
+program run and its output compared with the original's. Start-up: one
+10 MB program (`perf --version`), the mean of 50 runs.
+
+| | size | start-up | `-d` / `x` back byte for byte |
+|---|---|---|---|
+| original | 100% | 18 ms | |
+| UPX `--best` | 27.62% | 64 ms | not guaranteed |
+| UPX `--best --lzma` | 23.27% | 170 ms | not guaranteed |
+| **PEA `exe`** | 33.24% | **44 ms** | **always** (checked by BLAKE3) |
+
+The `.pex` gives up some size for start-up speed: its decoder is made to
+run fast, and it is the same for every program. Where size matters, the
+`.pea` is the form to use (20.30% on this set).
 
 ## Safe by design
 
