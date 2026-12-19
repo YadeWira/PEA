@@ -12,12 +12,20 @@
               byte props (LZMA: pb * 45 + lp * 9 + lc; NRV: 0),
               byte flags (bit 0: UPX filtered it, so no E8/E9 on it),
               varint packed length, varint unpacked length
-    byte    model: 1 = E8/E9 transform (over each run of segments without
-            flag bit 0, positions counted from the run's start), then peacm
+    byte    model: the E8/E9 transform (over each run of segments without
+            flag bit 0, positions counted from the run's start), then
+            1 = peacm, one stream;
+            2 = peacm in blocks (peablocks), each its own stream
     varint  data length (kinds 0 and 1)
     then each kind 2 segment's bytes, in order
+    model 2: varint block size, then per block varint its stream's length
     then the data through the model: each kind 0 or 1 segment's data, in
-    order, the bytes or the unpacked bytes
+    order, the bytes or the unpacked bytes (model 2: each block's stream,
+    in order)
+  Model 2 is written when the data is longer than CM_BLOCK, in blocks of
+  the same size (CmBlockSize: at most CM_BLOCK, so that they take about
+  the same time); model 1 otherwise, so a small file's .pea is what 0.0.1
+  wrote.
   The stream is rebuilt with peaupx's UpxPack (peanrv or pealzma with UPX's
   parameters for that level) and has to come out at its packed length:
   anything else is a damaged .pea.
@@ -31,7 +39,7 @@ unit peacodec;
 
 interface
 
-uses SysUtils, peaupx, peacm;
+uses SysUtils, peaupx, peacm, peablocks;
 
 type
   ECodec = class(Exception);
@@ -60,6 +68,7 @@ const
   STORE_BLOCK = 65536;
   STORE_MIN = 4096;
   MODEL_CM = 1;
+  MODEL_CM_BLOCKS = 2;
 
 type
   TByteBuf = record
@@ -176,6 +185,8 @@ var
   ss: TUpxStreams;
   b, data: TByteBuf;
   cm: TBytes;
+  blocks: TBlockStreams;
+  bsz: SizeInt;
   nodes: TRuns;
   segs: array of TSegE;
   nseg, i: SizeInt;
@@ -255,15 +266,23 @@ begin
           data.PutBytes(Plain, 0, ULen);
         end;
     end;
-  b.Put(MODEL_CM);
+  if data.n > CmBlockTarget then b.Put(MODEL_CM_BLOCKS) else b.Put(MODEL_CM);
   b.PutVar(data.n);
   { the stored bytes }
   for i := 0 to nseg - 1 do
     if segs[i].Kind = SEG_STORE then b.PutBytes(a, segs[i].Pos, segs[i].Len);
   if data.n > 0 then begin
     E8E9Runs(data.d, nodes, True);
-    cm := CmCompress(data.d, 0, data.n);
-    b.PutBytes(cm, 0, Length(cm));
+    if data.n > CmBlockTarget then begin
+      bsz := CmBlockSize(data.n);
+      blocks := CmCompressBlocks(data.d, 0, data.n, bsz);
+      b.PutVar(bsz);
+      for i := 0 to High(blocks) do b.PutVar(Length(blocks[i]));
+      for i := 0 to High(blocks) do b.PutBytes(blocks[i], 0, Length(blocks[i]));
+    end else begin
+      cm := CmCompress(data.d, 0, data.n);
+      b.PutBytes(cm, 0, Length(cm));
+    end;
   end;
   SetLength(b.d, b.n);
   Result := b.d;
@@ -287,6 +306,10 @@ var
   dlen, dsum: QWord;
   dp, sp: SizeInt;
   nodes: TRuns;
+  model: Integer;
+  bsize, nblk, k: SizeInt;
+  bv, bl: QWord;
+  bpos, blen: array of SizeInt;
 
   function Get: Byte;
   begin
@@ -343,7 +366,8 @@ begin
       raise ECodec.Create('damaged: longer than its declared size');
     Inc(total, segs[i].CLen);
   end;
-  if Get <> MODEL_CM then raise ECodec.Create('damaged: an unknown model');
+  model := Get;
+  if (model <> MODEL_CM) and (model <> MODEL_CM_BLOCKS) then raise ECodec.Create('damaged: an unknown model');
   dlen := GetVar;
   dsum := 0;
   for i := 0 to nseg - 1 do
@@ -356,7 +380,28 @@ begin
       if segs[i].CLen > QWord(Length(c) - p) then raise ECodec.Create('damaged: the payload ends early');
       Inc(p, SizeInt(segs[i].CLen));
     end;
-  data := CmDecompress(c, p, Length(c) - p, dlen);
+  if model = MODEL_CM then
+    data := CmDecompress(c, p, Length(c) - p, dlen)
+  else begin
+    bv := GetVar;
+    if (bv < CM_BLOCK_MIN) or (bv > CM_BLOCK_MAX) then raise ECodec.Create('damaged: the block size');
+    bsize := SizeInt(bv);
+    if dlen <= QWord(bsize) then raise ECodec.Create('damaged: blocks for data of one block');
+    nblk := SizeInt((dlen + QWord(bsize) - 1) div QWord(bsize));
+    bpos := nil; blen := nil;
+    SetLength(bpos, nblk); SetLength(blen, nblk);
+    for k := 0 to nblk - 1 do begin
+      bl := GetVar;
+      if bl > QWord(Length(c)) then raise ECodec.Create('damaged: a block longer than the payload');
+      blen[k] := SizeInt(bl);
+    end;
+    for k := 0 to nblk - 1 do begin
+      if blen[k] > Length(c) - p then raise ECodec.Create('damaged: the payload ends early');
+      bpos[k] := p;
+      Inc(p, blen[k]);
+    end;
+    data := CmDecompressBlocks(c, bpos, blen, bsize, SizeInt(dlen));
+  end;
   nodes := nil;
   dp := 0;
   for i := 0 to nseg - 1 do

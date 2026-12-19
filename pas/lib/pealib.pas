@@ -25,7 +25,7 @@ library pea;
 
 uses
   {$ifdef unix}cthreads,{$endif}{$ifdef windows}peaheap,{$endif}
-  SysUtils, peacpu, peaformat, peapack, peasysinfo;
+  SysUtils, peacpu, peaformat, peapack, peasysinfo, peablocks;
 
 {$L peafilter.o}
 {$L pea7z.o}
@@ -375,17 +375,20 @@ begin
   Result := VERSION_TEXT;
 end;
 
-{ pea_compress and pea_decompress run the codec on the caller's thread.
-  out and outSize are pointers, not out parameters, so that a null one is
-  an error and not a crash. }
+{ pea_compress and pea_decompress run the codec on the caller's thread,
+  and a large file's blocks also on up to threads - 1 more (peablocks):
+  the same bytes with any count. out and outSize are pointers, not out
+  parameters, so that a null one is an error and not a crash. }
 function pea_compress(input: PByte; size: SizeUInt; output: PPByte; outSize: PSizeUInt;
                       threads: LongInt): LongInt; cdecl;
-var c: TBytes;
+var c: TBytes; spare: LongInt;
 begin
   if (output = nil) or (outSize = nil) then Exit(PEA_E_ARG);
   output^ := nil; outSize^ := 0;
   if (input = nil) and (size > 0) then Exit(PEA_E_ARG);
   if QWord(size) > MAX_ORIGINAL then Exit(PEA_E_NOT_TAKEN);
+  spare := Threads1to64(threads) - 1;
+  CmBudget := @spare;
   try
     { empty, stored by PEA, not made smaller, or (a bug) not given back:
       the caller keeps the bytes its own way }
@@ -396,24 +399,28 @@ begin
     { the codec failed on this file (a bug): stored by the caller, safe }
     else Result := PEA_E_NOT_TAKEN;
   end;
+  CmBudget := nil;
 end;
 
 function pea_decompress(input: PByte; size: SizeUInt; output: PPByte; outSize: PSizeUInt;
                         maxSize: SizeUInt; threads: LongInt): LongInt; cdecl;
-var original: TBytes; cap, declared: QWord;
+var original: TBytes; cap, declared: QWord; spare: LongInt;
 begin
   if (output = nil) or (outSize = nil) then Exit(PEA_E_ARG);
   output^ := nil; outSize^ := 0;
   if (input = nil) and (size > 0) then Exit(PEA_E_ARG);
   cap := MAX_ORIGINAL;
   if (maxSize > 0) and (QWord(maxSize) < cap) then cap := maxSize;
+  spare := Threads1to64(threads) - 1;
+  CmBudget := @spare;
   try
     Result := DecodeChecked(InBytes(input, size), cap, original, declared);
-    if Result <> PEA_OK then Exit;
-    if Hand(original, output^, outSize^) then Result := PEA_OK else Result := PEA_E_MEMORY;
+    if Result = PEA_OK then
+      if Hand(original, output^, outSize^) then Result := PEA_OK else Result := PEA_E_MEMORY;
   except
     Result := PEA_E_MEMORY;
   end;
+  CmBudget := nil;
 end;
 
 procedure pea_free(p: Pointer); cdecl;

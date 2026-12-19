@@ -25,7 +25,7 @@ program pea;
 uses
   {$ifdef UNIX} cthreads, BaseUnix, {$endif}
   {$ifdef MSWINDOWS} Windows, {$endif}
-  SysUtils, Classes, peablake3, peaformat, peapack, peafs, peathread, pealimits,
+  SysUtils, Classes, peablake3, peaformat, peapack, peafs, peathread, pealimits, peablocks,
   { the commands for reporting and checking (doc/CLI.md); each format's
     info provider registers itself, the .pea's first (a stored .pea holds
     the file as it is) }
@@ -220,8 +220,8 @@ begin
   Writeln('  -o PATH              output name (one input), or directory (ends in / or exists)');
   Writeln('  --output-dir=DIR     output directory');
   Writeln('  -f, --force          replace an existing output (only with something that verified)');
-  Writeln('  -th N, --threads=N   files worked on at once (default: the processors, up to 8);');
-  Writeln('                       a file is coded on one thread');
+  Writeln('  -th N, --threads=N   threads (default: the processors, up to 8): files at once,');
+  Writeln('                       and a file above 8 MiB in blocks on the ones left free');
   Writeln('  --max-output=SIZE    x, t: refuse a declared original above SIZE (256M; 0 = no limit)');
   Writeln('  --keep-corrupt       x: keep output that does not verify as NAME.corrupt');
   Writeln('  --no-verify          a: do not decompress the stream to check it before writing:');
@@ -900,6 +900,8 @@ end;
 
 var
   nextJob, nextPrint: LongInt;
+  { threads with no file to work on, which a large file's blocks borrow }
+  spareThreads: LongInt;
   { the jobs in the order the workers take them }
   order: array of Integer;
   printLock: TRTLCriticalSection;
@@ -1000,16 +1002,19 @@ begin
 end;
 
 { The -th threads are workers, each taking the next file until none is
-  left: a file is coded on one thread, so -th parallelises across files
-  only. The largest go first (ScheduleJobs). Threads change no output. }
+  left. A worker with no file left lends itself to the blocks of a large
+  file still being coded (peablocks), as do the threads -th has beyond the
+  files. The largest go first (ScheduleJobs). Threads change no output. }
 procedure Work;
 var k: LongInt;
 begin
+  CmBudget := @spareThreads;
   repeat
     k := InterLockedIncrement(nextJob) - 1;
     if k >= Length(jobs) then Break;
     RunJob(order[k]);
   until False;
+  InterLockedIncrement(spareThreads);
 end;
 
 { With several workers the largest files go first (by the size of the
@@ -1192,6 +1197,7 @@ begin
   workers := threads;
   if workers > inputs.Count then workers := inputs.Count;
   nextJob := 0; nextPrint := 0;
+  spareThreads := threads - workers;
   ScheduleJobs(workers);
   InitCriticalSection(printLock);
   { the writes beside the work: when each is flushed, and --stats does not

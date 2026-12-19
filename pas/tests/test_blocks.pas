@@ -1,0 +1,118 @@
+{ The model's data in blocks (peablocks, the codec's model 2): with the
+  block target made small (1 MiB) so that a test file of 2 MB has two
+  blocks. The same payload with no thread to borrow and with three; back
+  byte for byte; damage to the block table refused, a damaged block never
+  a fault. Writes the payload to the file given, for hash.txt (the same on
+  every platform). }
+program test_blocks;
+
+{$I pea.inc}
+
+uses {$ifdef unix}cthreads,{$endif} SysUtils, Classes, peacodec, peablocks;
+
+var failures: Integer = 0;
+
+procedure Check(ok: Boolean; const what: string);
+begin
+  if not ok then begin Inc(failures); Writeln('FAIL: ', what); end;
+end;
+
+function Same(const a, b: TBytes): Boolean;
+begin
+  Result := (Length(a) = Length(b)) and ((Length(a) = 0) or CompareMem(@a[0], @b[0], Length(a)));
+end;
+
+{ n bytes a model can learn something from: words of a small dictionary
+  picked by a plain LCG (kept below 2^32 by hand: $Q+ is on), with x86-
+  like calls among them }
+function Data(n: SizeInt): TBytes;
+const W: array[0..7] of string = ('push ebp', 'mov eax, ', 'call ', 'ret', 'xor ecx, ecx',
+  'lea rdi, [rsp+', 'jmp short ', 'nop');
+var i, k: SizeInt; seed: QWord; s: string;
+begin
+  Result := nil;
+  SetLength(Result, n);
+  seed := 12345; i := 0;
+  while i < n do begin
+    seed := (seed * 1103515245 + 12345) and $FFFFFFFF;
+    if (seed shr 16) and 7 = 2 then begin
+      { E8 and a displacement }
+      s := #$E8 + Chr((seed shr 8) and $FF) + Chr((seed shr 20) and $0F) + #0#0;
+    end else
+      s := W[(seed shr 16) and 7] + Chr(48 + (seed shr 24) and 7) + #10;
+    for k := 1 to Length(s) do begin
+      if i >= n then Break;
+      Result[i] := Ord(s[k]);
+      Inc(i);
+    end;
+  end;
+end;
+
+procedure Save(const p: TBytes; const path: string);
+var f: TFileStream;
+begin
+  f := TFileStream.Create(path, fmCreate);
+  try
+    if Length(p) > 0 then f.WriteBuffer(p[0], Length(p));
+  finally
+    f.Free;
+  end;
+end;
+
+{ CodecDecode of p: the bytes, or nil when it refused (ECodec) }
+function TryDecode(const p: TBytes; cap: QWord): TBytes;
+begin
+  try
+    Result := CodecDecode(p, 0, cap);
+  except
+    on ECodec do Result := nil;
+  end;
+end;
+
+var
+  a, p1, p3, back, d: TBytes;
+  st: TCodecStats;
+  spare: LongInt;
+  t: QWord;
+begin
+  CmBlockTarget := CM_BLOCK_MIN;
+  a := Data(2000000);
+  t := GetTickCount64;
+  { no thread to borrow }
+  CmBudget := nil;
+  p1 := CodecEncode(a, st);
+  { three }
+  spare := 3;
+  CmBudget := @spare;
+  p3 := CodecEncode(a, st);
+  Check(spare = 3, 'the borrowed threads given back');
+  Check(Same(p1, p3), 'the same payload with no thread and with three');
+  Check(Length(p1) < Length(a) div 4, 'the blocks compress');
+  back := CodecDecode(p3, 0, QWord(Length(a)));
+  Check(Same(back, a), 'back byte for byte (threads)');
+  CmBudget := nil;
+  back := CodecDecode(p3, 0, QWord(Length(a)));
+  Check(Same(back, a), 'back byte for byte (no thread)');
+  { damage: the payload is: varint 1 (one segment), kind 0, varint len (3 bytes
+    for 2000000), model, varint data length (3 bytes), varint block
+    size (3 bytes), then the blocks' lengths }
+  Check((p3[0] = 1) and (p3[1] = 0) and (p3[5] = 2), 'the payload starts as expected');
+  d := Copy(p3); d[5] := 3;
+  Check(TryDecode(d, Length(a)) = nil, 'an unknown model refused');
+  { block size below CM_BLOCK_MIN: 1 MiB is $80 $80 $40; $3F makes it smaller }
+  d := Copy(p3); d[11] := $3F;
+  Check(TryDecode(d, Length(a)) = nil, 'a block size below the minimum refused');
+  { the payload cut inside the blocks }
+  d := Copy(p3, 0, Length(p3) - 100);
+  Check(TryDecode(d, Length(a)) = nil, 'a payload cut short refused');
+  { a damaged block: other bytes or a refusal, never a fault }
+  d := Copy(p3); d[Length(d) - 5000] := d[Length(d) - 5000] xor $40;
+  back := TryDecode(d, Length(a));
+  Check((back = nil) or not Same(back, a), 'a damaged block does not give the file');
+  if ParamCount >= 1 then Save(p3, ParamStr(1));
+  Writeln('blocks: ', Length(a), ' -> ', Length(p3), ' B, ', GetTickCount64 - t, ' ms');
+  if failures = 0 then Writeln('test_blocks: ok') else begin
+    Writeln('test_blocks: ', failures, ' failures');
+    Halt(1);
+  end;
+end.

@@ -26,6 +26,8 @@ for f in tests/samples/*; do
   cmp -s "$f" "$D/x/$n" || { echo "FAIL: $n does not come back"; exit 1; }
 done
 echo "every sample back"
+# the model in blocks: its payload goes into hash.txt with the samples'
+"$T/test_blocks" "$D/blocks.payload" | tail -1
 echo "== libpea"
 # a C compiler given by its full path (MSYS2's MinGW-w64 gcc on Windows)
 # needs its own folder on PATH for its DLLs and its cc1/as; without it, it

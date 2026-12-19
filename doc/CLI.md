@@ -32,7 +32,7 @@ uses them); the others stay as their bytes.
 | `-o PATH` | output name with one input; a directory if it exists or ends in `/` |
 | `--output-dir=DIR` | output directory |
 | `-f`, `--force` | replace an existing output, only with something that verified |
-| `-th N`, `--threads=N` | files worked on at once; by default the processors, up to 8. A file is coded on one thread. The `.pea` is the same with any N. Each file's lines come out in the order of the inputs |
+| `-th N`, `--threads=N` | threads; by default the processors, up to 8. They work on several files at once, and a file whose data for the model is above 8 MiB is coded in blocks of 8 MiB on the threads no other file is using. The `.pea` is the same with any N. Each file's lines come out in the order of the inputs |
 | `--max-output=SIZE` | `x`, `t`: refuse a declared original above SIZE (`256M` by default, `K`/`M`/`G`, `0` = no limit), before decoding |
 | `--keep-corrupt` | `x`: an output that does not verify stays as `NAME.corrupt` |
 | `--no-verify` | `a`: do not decompress the stream to check it before writing (faster; a codec bug would then only show when extracting, where the hash catches it). The `.pea` is the same byte for byte |

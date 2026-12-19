@@ -271,10 +271,10 @@ end;
 function ModelPredict(var m: TModel): Integer;
 var
   i, j, s, p1, p2, expected, lb: Integer;
-  dot: Int64;
-  pw: PInteger;
+  dot, dot2: Int64;
+  pw, pw2: PInteger;
   pa: PWord;
-  lo, wgt, sa, sb: Integer;
+  lo, wgt, sa, sb, xi: Integer;
   c0: LongWord;
 begin
   c0 := m.c0;
@@ -302,20 +302,22 @@ begin
   m.x[NIN - 1] := 256;   { bias }
   { mix }
   m.wSet := m.x86.Kind * 256 + Integer(c0);
+  m.wSet2 := Integer((m.c4 and $FF) shl 3) or m.bitPos;
   pw := @m.w[m.wSet * NIN];
-  dot := 0;
-  for i := 0 to NIN - 1 do Inc(dot, Int64(m.x[i]) * pw[i]);
+  pw2 := @m.w2[m.wSet2 * NIN];
+  dot := 0; dot2 := 0;
+  for i := 0 to NIN - 1 do begin
+    xi := m.x[i];
+    Inc(dot, Int64(xi) * pw[i]);
+    Inc(dot2, Int64(xi) * pw2[i]);
+  end;
   dot := SarInt64(dot, 16);
   if dot > 2047 then dot := 2047 else if dot < -2047 then dot := -2047;
   sa := dot;
   m.prA := Squash(sa);
-  m.wSet2 := Integer((m.c4 and $FF) shl 3) or m.bitPos;
-  pw := @m.w2[m.wSet2 * NIN];
-  dot := 0;
-  for i := 0 to NIN - 1 do Inc(dot, Int64(m.x[i]) * pw[i]);
-  dot := SarInt64(dot, 16);
-  if dot > 2047 then dot := 2047 else if dot < -2047 then dot := -2047;
-  sb := dot;
+  dot2 := SarInt64(dot2, 16);
+  if dot2 > 2047 then dot2 := 2047 else if dot2 < -2047 then dot2 := -2047;
+  sb := dot2;
   m.prB := Squash(sb);
   s := SarLongint(sa + sb, 1);
   m.pr0 := Squash(s);
@@ -340,8 +342,8 @@ end;
 
 procedure ModelUpdate(var m: TModel; y: Integer);
 var
-  i, err, v, g: Integer;
-  pw: PInteger;
+  i, err, err2, v, g, xi: Integer;
+  pw, pw2: PInteger;
   pa: PWord;
   b: Byte;
   h: LongWord;
@@ -354,19 +356,18 @@ begin
   if m.mmIdx >= 0 then CounterUpdate(m.mmSM[m.mmIdx], y, 1000);
   { mixer }
   err := ((y shl 12) - m.prA) * LR;
+  err2 := ((y shl 12) - m.prB) * LR;
   pw := @m.w[m.wSet * NIN];
+  pw2 := @m.w2[m.wSet2 * NIN];
   for i := 0 to NIN - 1 do begin
     { |x * err| < 2^11 * 2^15: no overflow in 32 bits }
-    v := pw[i] + SarLongint(m.x[i] * err, 14);
+    xi := m.x[i];
+    v := pw[i] + SarLongint(xi * err, 14);
     if v > 1 shl 22 then v := 1 shl 22 else if v < -(1 shl 22) then v := -(1 shl 22);
     pw[i] := v;
-  end;
-  err := ((y shl 12) - m.prB) * LR;
-  pw := @m.w2[m.wSet2 * NIN];
-  for i := 0 to NIN - 1 do begin
-    v := pw[i] + SarLongint(m.x[i] * err, 14);
+    v := pw2[i] + SarLongint(xi * err2, 14);
     if v > 1 shl 22 then v := 1 shl 22 else if v < -(1 shl 22) then v := -(1 shl 22);
-    pw[i] := v;
+    pw2[i] := v;
   end;
   g := y * 65535;
   pa := PWord(m.a1);
