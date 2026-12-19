@@ -29,7 +29,7 @@ uses
   { the commands for reporting and checking (doc/CLI.md); each format's
     info provider registers itself, the .pea's first (a stored .pea holds
     the file as it is) }
-  peastage, peainfo, peainfopea, peasysinfo, peareport, peabench, peaselftest;
+  peastage, peainfo, peainfopea, peainfoexe, peasysinfo, peareport, peabench, peaselftest;
 
 type
   TCommand = (cmNone, cmCompress, cmExtract, cmList, cmTest, cmInfo, cmReport, cmBench, cmSelftest);
@@ -203,7 +203,7 @@ end;
 
 procedure Usage(code: Integer);
 begin
-  Writeln('pea ', PEA_VERSION, ' - lossless recompression of UPX-packed executables');
+  Writeln('pea ', PEA_VERSION, ' - lossless recompression of executables (UPX-packed or not)');
   Writeln;
   Writeln('usage: pea a [options] FILE...      compress: NAME -> NAME.pea');
   Writeln('       pea x [options] FILE...      extract:  NAME.pea -> NAME');

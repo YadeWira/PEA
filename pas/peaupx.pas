@@ -110,8 +110,11 @@ begin
     if (a[p] <> Ord('U')) or (a[p + 1] <> Ord('P')) or (a[p + 2] <> Ord('X')) or (a[p + 3] <> Ord('!')) then Continue;
     h.Format := a[p + 5];
     if (h.Format >= 128) or (h.Format <= 3) or (h.Format = 7) then Continue;
-    { versions 10 and up close the 32 bytes with a checksum (0: none) }
+    { UPX's header versions go up to 14 so far; an ELF's l_info also holds
+      "UPX!" and can pass the checksum below (when its last byte is 0) }
     h.Version := a[p + 4];
+    if (h.Version < 1) or (h.Version > 20) then Continue;
+    { versions 10 and up close the 32 bytes with a checksum (0: none) }
     if (h.Version >= 10) and (a[p + 31] <> 0) then begin
       sum := 0;
       for k := 4 to 30 do Inc(sum, a[p + k]);
