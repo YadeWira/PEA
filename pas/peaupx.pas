@@ -221,7 +221,8 @@ type
     Method: Integer;
   end;
 
-{ The levels to try, most likely first: the headers' levels, then 10 down to 1. }
+{ The levels to try, most likely first: the headers' levels (the last
+  header's first), then 10 down to 1. }
 function LevelOrder(const hs: TUpxHeaders): TBytes;
 var i, k, n: Integer; seen: array[1..10] of Boolean;
 begin
@@ -229,7 +230,10 @@ begin
   SetLength(Result, 10);
   FillChar(seen, SizeOf(seen), 0);
   n := 0;
-  for i := 0 to High(hs) do begin
+  { the last header first: in ELF and Mach-O files the PackHeader is at the
+    end, and an earlier "UPX!" can be another structure that happens to
+    pass the checksum }
+  for i := High(hs) downto 0 do begin
     k := hs[i].Level;
     if (k >= 1) and (k <= 10) and not seen[k] then begin seen[k] := True; Result[n] := k; Inc(n); end;
   end;

@@ -24,7 +24,7 @@
   SPDX-License-Identifier: MIT }
 unit peacm;
 
-{$mode objfpc}{$H+}{$pointermath on}{$R-}{$Q-}
+{$mode objfpc}{$H+}{$pointermath on}{$inline on}{$R-}{$Q-}
 
 interface
 
@@ -142,7 +142,8 @@ type
     { tables }
     t0: array of LongWord;     { order 0: 256 }
     t1: array of LongWord;     { order 1: 65536 }
-    th: array of LongWord;     { hashed: NHASH * 2^hbits }
+    thMem: array of LongWord;  { the hashed tables' memory }
+    th: PLongWord;             { hashed: NHASH * 2^hbits, from a 64-byte boundary }
     hbits: Integer;
     hh: array[0..NHASH - 1] of LongWord;   { this byte's context hashes }
     bk: array[0..NHASH - 1] of SizeInt;    { this nibble's bucket in each table }
@@ -178,10 +179,13 @@ begin
   { about two counters per bit of data: a small file needs small tables }
   m.hbits := HBITS_MIN;
   while (m.hbits < HBITS_MAX) and ((Int64(1) shl m.hbits) < Int64(size) * 2) do Inc(m.hbits);
-  SetLength(m.th, NHASH shl m.hbits);
+  { a bucket is 64 bytes: aligned, it is one cache line }
+  SetLength(m.thMem, (NHASH shl m.hbits) + 16);
+  m.th := PLongWord(m.thMem);
+  while (PtrUInt(m.th) and 63) <> 0 do Inc(m.th);
   for i := 0 to High(m.t0) do m.t0[i] := LongWord(1) shl 31;
   for i := 0 to High(m.t1) do m.t1[i] := LongWord(1) shl 31;
-  for i := 0 to High(m.th) do m.th[i] := LongWord(1) shl 31;
+  for i := 0 to (NHASH shl m.hbits) - 1 do m.th[i] := LongWord(1) shl 31;
   SetLength(m.mmTab, 1 shl MMBITS);
   SetLength(m.mmSM, 64 * 2);
   for i := 0 to High(m.mmSM) do m.mmSM[i] := LongWord(1) shl 31;
@@ -233,39 +237,30 @@ begin
   end;
 end;
 
-procedure ApmIndex(const t: array of Word; ctx, pr: Integer; out idx: Integer; out p: Integer);
-var s, lo, wgt: Integer;
-begin
-  s := Stretch(pr) + 2048;   { 0..4095 }
-  lo := s shr 7;             { 0..31 }
-  wgt := s and 127;
-  idx := ctx * 33 + lo;
-  p := (t[idx] * (128 - wgt) + t[idx + 1] * wgt) shr 11;
-  if wgt >= 64 then Inc(idx);
-end;
-
-procedure ApmUpdate(var t: array of Word; idx, y: Integer); inline;
-var g: Integer;
-begin
-  g := y * 65535;
-  t[idx] := t[idx] + ((g - t[idx]) div 128);
-end;
-
 { at bit 0 and bit 4: each table's bucket for this nibble. The bucket's
   first word is a check of the context; a bucket that holds another
   context is taken over, its counters reset. }
 procedure ModelBuckets(var m: TModel);
-var i, k: Integer; h, chk: LongWord; b: SizeInt;
+var i, k: Integer; h: LongWord; b: SizeInt; mask: LongWord;
+  hs: array[0..NHASH - 1] of LongWord;
 begin
+  { the addresses first, each prefetched, so that the cache misses of all
+    the tables overlap instead of coming one after the other }
+  mask := (LongWord(1) shl m.hbits - 1) shr 4;
   for i := 0 to NHASH - 1 do begin
     if m.bitPos = 0 then h := m.hh[i] else h := Hash(m.hh[i], m.c0);
-    chk := (h shr 8) or 1;
-    b := (SizeInt(i) shl m.hbits) + SizeInt((h and ((LongWord(1) shl m.hbits - 1) shr 4)) shl 4);
-    if m.th[b] <> chk then begin
-      m.th[b] := chk;
+    hs[i] := h;
+    b := (SizeInt(i) shl m.hbits) + SizeInt((h and mask) shl 4);
+    m.bk[i] := b;
+    Prefetch(m.th[b]);
+  end;
+  for i := 0 to NHASH - 1 do begin
+    b := m.bk[i];
+    h := (hs[i] shr 8) or 1;
+    if m.th[b] <> h then begin
+      m.th[b] := h;
       for k := 1 to 15 do m.th[b + k] := LongWord(1) shl 31;
     end;
-    m.bk[i] := b;
   end;
 end;
 
@@ -273,7 +268,9 @@ function ModelPredict(var m: TModel): Integer;
 var
   i, j, s, p1, p2, expected, lb: Integer;
   dot: Int64;
-  wbase: Integer;
+  pw: PInteger;
+  pa: PWord;
+  lo, wgt: Integer;
   c0: LongWord;
 begin
   c0 := m.c0;
@@ -301,17 +298,28 @@ begin
   m.x[NIN - 1] := 256;   { bias }
   { mix }
   m.wSet := m.x86.Kind * 256 + Integer(c0);
-  wbase := m.wSet * NIN;
+  pw := @m.w[m.wSet * NIN];
   dot := 0;
-  for i := 0 to NIN - 1 do Inc(dot, Int64(m.x[i]) * m.w[wbase + i]);
-  dot := dot div 65536;
+  for i := 0 to NIN - 1 do Inc(dot, Int64(m.x[i]) * pw[i]);
+  dot := SarInt64(dot, 16);
   if dot > 2047 then dot := 2047 else if dot < -2047 then dot := -2047;
   s := dot;
   if s > 2047 then s := 2047 else if s < -2047 then s := -2047;
   m.pr0 := Squash(s);
   { APMs }
-  ApmIndex(m.a1, c0, m.pr0, m.a1i, p1);
-  ApmIndex(m.a2, (c0 or ((m.c4 and $FF) shl 8)) and $FFFF, m.pr0, m.a2i, p2);
+  { the two APMs, written out (FPC does not inline them) }
+  lo := (s + 2048) shr 7;
+  wgt := (s + 2048) and 127;
+  pa := PWord(m.a1);
+  i := Integer(c0) * 33 + lo;
+  p1 := (pa[i] * (128 - wgt) + pa[i + 1] * wgt) shr 11;
+  if wgt >= 64 then Inc(i);
+  m.a1i := i;
+  pa := PWord(m.a2);
+  i := Integer((c0 or ((m.c4 and $FF) shl 8)) and $FFFF) * 33 + lo;
+  p2 := (pa[i] * (128 - wgt) + pa[i + 1] * wgt) shr 11;
+  if wgt >= 64 then Inc(i);
+  m.a2i := i;
   m.pr := (m.pr0 + p1 + 2 * p2 + 2) shr 2;
   if m.pr < 1 then m.pr := 1 else if m.pr > 4094 then m.pr := 4094;
   Result := m.pr;
@@ -319,7 +327,9 @@ end;
 
 procedure ModelUpdate(var m: TModel; y: Integer);
 var
-  i, err, wbase: Integer;
+  i, err, v, g: Integer;
+  pw: PInteger;
+  pa: PWord;
   b: Byte;
   h: LongWord;
   cand: SizeInt;
@@ -331,14 +341,18 @@ begin
   if m.mmIdx >= 0 then CounterUpdate(m.mmSM[m.mmIdx], y, 1000);
   { mixer }
   err := ((y shl 12) - m.pr0) * LR;
-  wbase := m.wSet * NIN;
+  pw := @m.w[m.wSet * NIN];
   for i := 0 to NIN - 1 do begin
-    Inc(m.w[wbase + i], (m.x[i] * err) div 16384);
-    if m.w[wbase + i] > 1 shl 22 then m.w[wbase + i] := 1 shl 22
-    else if m.w[wbase + i] < -(1 shl 22) then m.w[wbase + i] := -(1 shl 22);
+    { |x * err| < 2^11 * 2^15: no overflow in 32 bits }
+    v := pw[i] + SarLongint(m.x[i] * err, 14);
+    if v > 1 shl 22 then v := 1 shl 22 else if v < -(1 shl 22) then v := -(1 shl 22);
+    pw[i] := v;
   end;
-  ApmUpdate(m.a1, m.a1i, y);
-  ApmUpdate(m.a2, m.a2i, y);
+  g := y * 65535;
+  pa := PWord(m.a1);
+  pa[m.a1i] := pa[m.a1i] + (g - pa[m.a1i]) div 128;
+  pa := PWord(m.a2);
+  pa[m.a2i] := pa[m.a2i] + (g - pa[m.a2i]) div 128;
   { the match ends at the first wrong bit }
   if (m.mmLen > 0) and (m.mmBit <> y) then m.mmLen := 0;
   { next bit }
