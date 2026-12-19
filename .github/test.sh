@@ -2,7 +2,8 @@
 # What CI runs on every platform: build (FPC from $FPC), the unit tests,
 # the command line's checks, the selftest, the round trip of every sample,
 # and hash.txt: the SHA-256 of every sample's .pea, which must be the same
-# everywhere. (Adapted from POA's .github/test.sh; libpea comes later.)
+# everywhere, and libpea (pas/lib: its C test, and 7-Zip with the plugin
+# where there is one). (Adapted from POA's .github/test.sh.)
 set -eu
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 cd "$HERE"
@@ -25,6 +26,75 @@ for f in tests/samples/*; do
   cmp -s "$f" "$D/x/$n" || { echo "FAIL: $n does not come back"; exit 1; }
 done
 echo "every sample back"
+echo "== libpea"
+# a C compiler given by its full path (MSYS2's MinGW-w64 gcc on Windows)
+# needs its own folder on PATH for its DLLs and its cc1/as; without it, it
+# fails without a word (from PJA's test.sh)
+case ${CC:-} in /*) PATH=$(dirname "$CC"):$PATH; export PATH ;; esac
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) EXE=.exe ;; *) EXE= ;; esac
+FPC=${FPC:-fpc}
+sh pas/lib/build.sh "$OUT/lib" > "$OUT/lib.log" 2>&1 || { cat "$OUT/lib.log"; echo "FAIL: libpea did not build"; exit 1; }
+LIBF=$(tail -1 "$OUT/lib.log")
+# its C objects call no library either (the DLL has no C runtime)
+# (the objects' own symbols aside: pea7z.o calls peafilter.o)
+# (the 32-bit PIC objects name the GOT, which the linker makes: not a library)
+if [ "$(uname -s)" = Linux ] && command -v nm > /dev/null; then
+  nm "$OUT"/lib/c/*.o | awk '$2 ~ /^[TDBR]$/ {print $3}' | sort -u > "$OUT/lib/defined.txt"
+  nm -u "$OUT"/lib/c/*.o | awk 'NF {print $NF}' | grep -v ':$' | grep -vx '_GLOBAL_OFFSET_TABLE_' | sort -u | comm -23 - "$OUT/lib/defined.txt" > "$OUT/lib/undefined.txt"
+  if [ -s "$OUT/lib/undefined.txt" ]; then cat "$OUT/lib/undefined.txt"; echo "FAIL: libpea's C objects need a library"; exit 1; fi
+fi
+# the test finds the library by its rpath alone (no DYLD_LIBRARY_PATH: on
+# macOS the install name a program records is @rpath/pea.dylib, not the
+# path the library was built at)
+RP=; case "$(uname -s)" in Linux) RP="-pthread -Wl,-rpath,$(dirname "$LIBF")" ;; Darwin) RP="-Wl,-rpath,$(dirname "$LIBF")" ;; esac
+if [ "$(uname -s)" = Darwin ]; then
+  ID=$(otool -D "$LIBF" | tail -1)
+  [ "$ID" = "@rpath/pea.dylib" ] || { echo "FAIL: libpea's install name is $ID"; exit 1; }
+fi
+# shellcheck disable=SC2086
+${CC:-cc} -O2 -Ipas/lib pas/lib/test_lib.c -o "$OUT/lib/test_lib$EXE" "$LIBF" $RP
+# the samples, and an executable of this platform: the test's own (PE on
+# Windows, Mach-O on macOS, ELF elsewhere), and on Linux /bin/ls too
+LIBSET="tests/samples/code.bin tests/samples/plain.txt $OUT/lib/test_lib$EXE"
+if [ "$(uname -s)" = Linux ] && [ -f /bin/ls ]; then LIBSET="$LIBSET /bin/ls"; fi
+# shellcheck disable=SC2086
+"$OUT/lib/test_lib$EXE" $LIBSET > "$OUT/lib/test.txt" \
+  || { cat "$OUT/lib/test.txt"; echo "FAIL: libpea's test"; exit 1; }
+tail -3 "$OUT/lib/test.txt"
+# 7-Zip 23 or later (not p7zip, whose IUnknown differs): a copy with the
+# plugin in its Codecs folder (the same word size as the library), an
+# archive written and extracted. Linux: 7-Zip's package; Windows: the
+# 7-Zip installed (64-bit on the runners), and for a 32-bit library a
+# 32-bit 7-Zip in SEVEN32 if one is given
+case "$LIBF" in
+  *.dll) SEVEN="/c/Program Files/7-Zip"; SLIB=7z.dll
+    [ -f "$SEVEN/$SLIB" ] || { S=$(command -v 7z 2> /dev/null) && SEVEN=$(dirname "$S"); } || SEVEN= ;;
+  *.so) SEVEN=/usr/lib/7zip; SLIB=7z.so ;;
+  *) SEVEN=; SLIB= ;;
+esac
+case "${CC:-} $FPC" in *-m32*|*i386*) SEVEN=${SEVEN32:-} ;; esac
+if [ -z "$SEVEN" ] || [ ! -f "$SEVEN/$SLIB" ] || [ ! -f "$SEVEN/7z$EXE" ]; then
+  echo "7-Zip: none of the library's word size here, not tried"
+else
+  Z="$OUT/7z"; rm -rf "$Z" "$OUT/7in" "$OUT/7x" "$OUT/a.7z"; mkdir -p "$Z/Codecs" "$OUT/7in" "$OUT/7x"
+  cp "$SEVEN/7z$EXE" "$SEVEN/$SLIB" "$Z/"
+  cp "$LIBF" "$Z/Codecs/"
+  cp tests/samples/* README.md "$OUT/lib/test_lib$EXE" "$OUT/7in/"
+  "$Z/7z$EXE" i | grep -q '37F90 PEA1' || { echo "FAIL: 7-Zip does not list PEA1 (37F90)"; exit 1; }
+  # a fresh folder and -y: 7-Zip asks before replacing a file, and waits for
+  # an answer that never comes; a hang is a failure anyway (timeout where
+  # there is one)
+  TO=; command -v timeout > /dev/null && TO="timeout 600"
+  # -mf=off: otherwise 7-Zip puts its own BCJ2 before PEA1 on executables,
+  # and PEA1 sees no executable
+  (cd "$OUT/7in" && $TO "../7z/7z$EXE" a -bso0 -bsp0 -mf=off -m0=PEA1 -m1=LZMA2 ../a.7z .) || { echo "FAIL: 7z a (exit $?)"; exit 1; }
+  "$Z/7z$EXE" l -slt "$OUT/a.7z" | grep -q '^Method = .*PEA1' || { echo "FAIL: the archive's method is not PEA1"; exit 1; }
+  $TO "$Z/7z$EXE" x -y -bso0 -bsp0 -o"$OUT/7x" "$OUT/a.7z" || { echo "FAIL: 7z x (exit $?)"; exit 1; }
+  for f in "$OUT"/7in/*; do
+    cmp -s "$f" "$OUT/7x/$(basename "$f")" || { echo "FAIL: 7-Zip: $(basename "$f") does not come back"; exit 1; }
+  done
+  echo "7-Zip with the PEA1 plugin: every file back, $(wc -c < "$OUT/a.7z" | tr -d ' ') bytes"
+fi
 python3 -c '
 import hashlib, os, sys
 d = sys.argv[1]

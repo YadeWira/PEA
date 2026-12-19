@@ -1,0 +1,254 @@
+# libpea: PEA as a library and a 7-Zip plugin
+
+`libpea` is one shared object (`pea.so`, `pea.dll`, `pea.dylib`) that does
+two jobs, as POA's `libpoa`, PPA's `libppa` and PJA's `libpja` do (its
+shape, and their code where the format does not differ):
+
+- a **C library** (`pas/lib/pea.h`) for any program: one file in memory to
+  a `.pea` and back, and a **filter** over a stream of any bytes, which
+  finds the executables inside it;
+- a **codec plugin for 7-Zip and 7-Zip-zstd**, the method `PEA1`, which is
+  that filter.
+
+PEA's formats are not frozen before 0.9.0: a `.pea`, a filter stream or a
+7-Zip archive a later release wrote may not open in an earlier one, which
+then says so (`PEA_E_VERSION`, 7-Zip's "Unsupported Method").
+
+It is built from `pas/lib/`: `pealib.pas` (the library, its exports and
+PEA's codec), `peafilter.c` (the filter), `pea7z.c` (7-Zip's interfaces).
+The C calls no library (the DLL has no C runtime) and does no 64-bit
+division (a 32-bit build would need libgcc's `__udivdi3`); CI checks it
+with `nm`.
+
+```sh
+pas/lib/build.sh build/lib                                   # Linux: pea.so
+CC=x86_64-w64-mingw32-gcc FPC="fpc -Twin64 -Px86_64" pas/lib/build.sh build/w64   # pea.dll
+FPC=/path/to/fpc-i386/fpc CC="gcc -m32" pas/lib/build.sh build/lib32           # 32-bit pea.so
+```
+
+## The C interface
+
+`pea.h` has it all; in short:
+
+| function | what it does |
+|---|---|
+| `pea_version()` | `"pea 0.0.1"` |
+| `pea_compress(in, size, &out, &out_size, threads)` | a file -> a `.pea` (the same format as the `pea` command), verified by decoding it back. `PEA_E_NOT_TAKEN` when PEA would only store it (below): the caller stores it its own way |
+| `pea_decompress(in, size, &out, &out_size, max_size, threads)` | a `.pea` -> the original, checked against its size and BLAKE3-128. `max_size` caps the original (0: the library's own cap, 2 GiB) |
+| `pea_filter_encode(read, ctx, write, ctx, threads)` | the filter (below) over a stream given by callbacks |
+| `pea_filter_decode(...)` | its stream back |
+| `pea_free(p)` | frees what the library returned (never `free()`) |
+
+Errors: `PEA_E_DATA` (damaged, or not PEA's), `PEA_E_MEMORY` (out of memory
+or over a cap), `PEA_E_READ`/`PEA_E_WRITE` (a callback failed),
+`PEA_E_ARG` (a null pointer), `PEA_E_VERSION` (a newer PEA wrote it). Every
+function may be called from several threads at once; no exception leaves
+the library.
+
+### What `PEA_E_NOT_TAKEN` means
+
+The `pea` command takes any file: what its model does not make smaller it
+stores as it is, in a `.pea` with the "stored" flag (30 bytes of header
+more than the file). A library caller has its own way to store a file, so
+`pea_compress` does not hand out such a `.pea`: it returns
+`PEA_E_NOT_TAKEN` when
+
+- PEA would store the file (the flag), or the `.pea` would not be smaller
+  than the file;
+- the file is empty, or larger than 2 GiB (`pea_decompress`'s cap, so
+  that every `.pea` it gives opens again);
+- (a bug) the `.pea` does not decode back to the same bytes, or the codec
+  failed on the file.
+
+Any file may be given: an executable gains most, but code and text in
+other files often get smaller too. `PEA_OK` means a coded `.pea`, smaller
+than the file, already checked byte for byte. `pea_decompress` opens any
+`.pea`, stored ones too.
+
+## The filter
+
+An archiver that puts many files into one stream (7-Zip's solid blocks)
+cannot hand PEA one file at a time. The filter takes the stream as it is,
+finds the executables inside it, recompresses each one (verified: it must
+come back byte for byte, and get smaller), and passes **every other byte
+through untouched**, so that the archiver's own compressor still sees
+them:
+
+```
+solid block ──► PEA filter ──► [ raw bytes | executable as .pea | raw bytes | ... ] ──► LZMA2 ──► archive
+```
+
+### How it finds an executable, and where it ends
+
+By its header, and from the header alone where it ends: the last byte its
+headers name. Every read is bounds-checked and every count capped; a
+header that does not hold together, or that names bytes past 256 MiB or
+past the end of the input, is not an executable, and the search goes on at
+the next byte. Anything the filter is unsure of goes through as bytes.
+
+- **PE** (`MZ`): `e_lfanew` (at 3C) from 40h to 64 KiB, pointing to
+  `PE\0\0`; 1 to 96 sections; an optional header of PE32 (10Bh) or PE32+
+  (20Bh) large enough for its data directories; a FileAlignment that is a
+  power of two up to 64 KiB. The end is the largest of: SizeOfHeaders, the
+  end of the section table, each section's PointerToRawData +
+  SizeOfRawData; the certificate table (data directory 4, whose address is
+  a file offset: signing appends it after the sections); the debug data
+  that sits after the sections (the entries of data directory 6, old
+  MSVC's MISC and CodeView records, each within 4 KiB of what came before;
+  the directory must map to a section's bytes, or it adds nothing); and
+  the COFF symbol table with its string table when it starts within 4 KiB
+  after those (MinGW's unstripped files). DOS-only `MZ` files, NE and LE are
+  not taken.
+- **ELF** (`7F 'ELF'`): 32 or 64 bits, little- or big-endian; version 1,
+  the padding of `e_ident` zero, `e_type` 1 to 4, `e_machine` not 0,
+  `e_ehsize` and the table entry sizes as the class has them, at most 4096
+  program headers and fewer than FF00h sections (the extended counts are
+  not read: not taken). The end is the largest of: the ELF header, the
+  program header table, each segment's `p_offset + p_filesz`, the section
+  header table, each section's `sh_offset + sh_size` (not `SHT_NOBITS`,
+  not `SHT_NULL`).
+- **Mach-O**, one architecture (`FEEDFACE`, `FEEDFACF`, either byte
+  order): `filetype` 1 to 12, 1 to 4096 load commands in `sizeofcmds` (at
+  most 16 MiB), each at least 8 bytes and a multiple of 4, at least one
+  segment. The end is the largest of: the header with its load commands,
+  each segment's `fileoff + filesize` (`LC_SEGMENT`, `LC_SEGMENT_64`), the
+  symbol and string tables (`LC_SYMTAB`), and the data of the linkedit
+  commands (`LC_CODE_SIGNATURE`, `LC_FUNCTION_STARTS`, `LC_DATA_IN_CODE`,
+  `LC_DYLD_EXPORTS_TRIE`, `LC_DYLD_CHAINED_FIXUPS` and their kind). Fat
+  (universal) files are not taken as a whole (`CAFEBABE` is also Java's
+  class files): the search finds each architecture inside them.
+
+Bytes after the end that no header names (an overlay: an installer's
+archive, a self-extractor's data, an AppImage's file system) cannot be
+told apart from the next file: they stay outside the executable, go
+through as bytes, and the search goes on in them, so an executable inside
+an overlay is found too. Executables smaller than 256 bytes are not tried.
+An executable PEA does not take, that does not come back, or that does not
+get smaller stays among the raw bytes.
+
+### The stream
+
+```
+"PEAF" 01                 magic and version
+records, each a tag byte:
+  00 n bytes              n raw bytes (n a LEB128 number, 1 to 256 KiB)
+  01 size n stream        a file of `size` bytes as a .pea of n bytes
+                          (0 < n < size <= 256 MiB)
+  FF                      the end
+```
+
+Tags 02 to FE are left for records of later releases: a decoder that meets
+one stops with `PEA_E_VERSION`, as it does at a filter version past its
+own or at a `.pea` of a later format. Raw bytes go out in records of
+256 KiB counted from the end of the last file written, so the stream is
+the same however the input was read, and whatever the threads. The raw
+bytes carry no check of their own (the archive's CRC covers them); each
+file's `.pea` carries its size and BLAKE3-128.
+
+### Threads
+
+Executables go to a pool of threads as the filter finds them, up to eight
+per thread (or 64 MiB) ahead of the oldest, which is written as soon as it
+is done: reading, compressing and writing overlap, and extracting works
+the same way. A file is coded on one thread; PEA's codec keeps its state
+in records, and its global tables are only read after start, so several
+files are coded at once. None of this changes the stream.
+
+The pool uses the RTL's threads (`BeginThread`), not `TThread`: on Unix,
+`TThread.WaitFor` called from the main thread waits in steps of 100 ms
+(`CheckSynchronize(100)`), which made every filter call (libpoa's too)
+100 ms longer.
+
+## The 7-Zip plugin
+
+Put the library in the `Codecs` folder next to 7-Zip: `7z.exe` on Windows
+(7-Zip or 7-Zip-zstd), `7z` and `7z.so` on Linux. The library's build must
+be 7-Zip's: the x64 `pea.dll` for 64-bit 7-Zip, the x86 one for 32-bit
+7-Zip. `7z i` lists the method:
+
+```
+ 1  ED     37F90 PEA1
+```
+
+```sh
+7z a -mf=off -m0=PEA1 -m1=LZMA2 tools.7z tools/       # 7-Zip
+7z a -mf=off -m0=PEA1 -m1=zstd  tools.7z tools/       # 7-Zip-zstd
+7z x tools.7z
+```
+
+`-mf=off` matters: without it 7-Zip, seeing executables, puts its own
+BCJ2 (or BCJ) filter in front of PEA1, and PEA1 gets x86 code already
+transformed, with no executable left to find (the archive is still right,
+only PEA1 does nothing).
+
+Measured on 19/12/2026 with 7-Zip 25.01 on Linux (`-mx=9 -mmt=8`, solid),
+on copies of the executables under 4 MiB of PEA's benchmark sets, every
+file extracted and compared:
+
+| set | 7-Zip + PEA1 (`-mf=off -m0=PEA1 -m1=LZMA2`) | 7-Zip alone (LZMA2, with its BCJ2) |
+|---|---|---|
+| 36 Linux ELF files, 33,183,464 bytes | 8,624,347 (18.6 s / 9.5 s) | **5,855,072** (6.6 s) |
+| 75 Windows files, 45,737,983 bytes | 20,614,974 (11.5 s) | **20,006,054** (6.1 s) |
+
+The filter itself, on the same files one after another with text between
+them, took every Linux file whole (33.2 MB to 8.6 MB of `.pea`), and 38 of
+the 75 Windows files whole or in part (the 37 others: NE, LX and DOS `MZ`
+files, which it does not take, two broken PEs and an HTML file); every stream
+came back byte for byte, and the 32-bit library wrote the same filter
+stream as the 64-bit one. PEA beats xz file by file (`less`: 79,270
+bytes against 89,900 for `xz --x86 -9e`), but in a solid archive LZMA2
+also finds what similar executables share (four MinGW binutils, the
+Akonadi agents), which a `.pea` hides: on such sets 7-Zip alone wins for
+now. PEA's model is early work (0.0.x).
+
+A stream a newer PEA wrote comes out of the plugin as "Unsupported Method"
+for the block's files, and damaged data as "Data Error". **The archive
+needs the plugin to be extracted**, in every 7-Zip that opens it. It works
+with 7-Zip on Windows and with 7-Zip 23 or later on Linux and macOS; p7zip
+(the old port, `7z` 16.02) builds its interfaces differently and does not
+load it. When 7-Zip says nothing about threads (extracting), the plugin
+uses the processors, up to 8 (2 in a 32-bit build: a file's model takes up
+to about 150 MB).
+
+The method ID, `03 7F 90`, is in the slot 7-Zip's `DOC/Methods.txt` keeps
+for an experimental method; the family shares that slot by decades (PJA
+`03 7F 0x`, PPA `1x`, PMPA `2x`, PRA `3x`, PAIA `4x`, POA `5x`, PDA `6x`,
+PLZO `7x`, PZA `8x`, PEA `9x`), so that every plugin can sit in the same
+`Codecs` folder. The name carries the format: `PEA1` is the filter's
+version 1 holding `.pea` format 1. While PEA's formats are not frozen, a
+format that changes after a release published `PEA1` takes the next name
+and ID (`PEA2`, `03 7F 91`), and the plugin keeps reading the earlier
+ones. PEA will move to an ID of its own with 1.0.0 and stay able to read
+these.
+
+On Windows the library takes its memory from the process heap
+(`pas/peaheap.pas`, from PJA's `pjaheap.pas` by way of POA and PPA), not
+FreePascal's own: FreePascal 3.2.2's heap, in a DLL, deletes its lock when
+the thread that loaded the DLL ends, and 7-Zip's file manager loads its
+codecs from such a short-lived thread. With the memory gone it returns
+nil, never a runtime error. Each block has 16 bytes to spare after it, for
+FreePascal's reads a few bytes past the end of an array.
+
+How it is made: 7-Zip's interfaces are C++ classes with only virtual
+methods, which is a table of function pointers at the start of the object,
+so `pea7z.c` builds them in plain C (`__stdcall` on 32-bit Windows). The
+library exports `GetNumberOfMethods`, `GetMethodProperty`,
+`CreateDecoder`, `CreateEncoder`, `CreateObject` and `GetModuleProp`.
+CI builds the library on all six platforms, runs `test_lib`, and on Linux
+x64 (and Windows x64, with the 7-Zip installed there) writes an archive of
+the samples and an executable through a real 7-Zip and extracts it.
+
+## The test
+
+`pas/lib/test_lib.c FILE...` (run by `.github/test.sh` with the samples,
+the test's own executable, and `/bin/ls` on Linux): each file through
+`pea_compress` and `pea_decompress`, damaged and cut `.pea` files refused,
+what a newer PEA would write refused with `PEA_E_VERSION`, four threads
+compressing at once; executables made from nothing (a PE32+, a big-endian
+ELF32, a Mach-O 64, so that every platform tests every kind), each found
+by the filter between other bytes with the extent its headers give and
+its overlay left outside, then with its headers damaged 60 ways and cut
+short, the stream back every time; every file in one stream with false
+signatures between them, through the filter in reads of 1 byte to 1 MiB,
+the same stream every time and back; damaged filter streams: an error or
+other bytes, never a crash.

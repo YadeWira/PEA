@@ -11,6 +11,12 @@ them from PDA; they go back to POA, PMPA and PJA
 (https://github.com/YadeWira/PJA). All are by the same author under the
 same MIT license.
 
+libpea (pas/lib: the C interface, the filter's stream and threads, the
+7-Zip plugin's COM layer, the build script and the C test) is ported from
+POA's libpoa (https://github.com/YadeWira/POA), itself from PPA's libppa
+and PJA's libpja, by the same author under the same MIT license; the
+filter's executable detection (PE, ELF, Mach-O) is PEA's own.
+
 BLAKE3 is by Jack O'Connor, Jean-Philippe Aumasson, Samuel Neves and Zooko
 Wilcox-O'Hearn; pas/peablake3.pas is a Pascal implementation checked
 against the official test vectors (pas/tests/kat.txt).
