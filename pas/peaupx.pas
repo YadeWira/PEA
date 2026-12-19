@@ -39,6 +39,7 @@ type
     Method: Integer;            { UPX's number: 2..10 NRV, 14 LZMA }
     Fam, BB: Integer;           { NRV: peanrv's family and bit-buffer width }
     Props: Integer;             { LZMA: pb * 45 + lp * 9 + lc }
+    Filter: Integer;            { the UPX filter applied before packing (0: none) }
     Level: Integer;             { 1..10: the level that rebuilds it; 0: none found }
     Plain: TBytes;              { the unpacked bytes }
   end;
@@ -218,7 +219,7 @@ end;
 type
   TCand = record
     Pos, CLen, ULen: SizeInt;
-    Method: Integer;
+    Method, Filter: Integer;
   end;
 
 { The levels to try, most likely first: the headers' levels (the last
@@ -251,7 +252,7 @@ var
 begin
   Result := False;
   s := Default(TUpxStream);
-  s.Pos := c.Pos; s.CLen := c.CLen; s.ULen := c.ULen; s.Method := c.Method;
+  s.Pos := c.Pos; s.CLen := c.CLen; s.ULen := c.ULen; s.Method := c.Method; s.Filter := c.Filter;
   SetLength(s.Plain, c.ULen);
   if c.Method = UPX_M_LZMA then begin
     if not LzmaStreamDecodes(a, c.Pos, c.CLen, c.ULen, PByte(s.Plain), s.Props) then Exit;
@@ -305,10 +306,11 @@ var
   got: SizeUInt;
   last: SizeInt;
 
-  procedure Add(pos, clen, ulen: SizeInt; method: Integer);
+  procedure Add(pos, clen, ulen: SizeInt; method, filter: Integer);
   begin
     SetLength(cands, nc + 1);
     cands[nc].Pos := pos; cands[nc].CLen := clen; cands[nc].ULen := ulen; cands[nc].Method := method;
+    cands[nc].Filter := filter;
     Inc(nc);
   end;
 
@@ -323,7 +325,7 @@ begin
     if ((hs[i].Method >= UPX_M_NRV2B_LE32) and (hs[i].Method <= UPX_M_NRV2E_LE16)) or
        (hs[i].Method = UPX_M_LZMA) then begin
       p := FindByAdler(a, hs[i].CLen, hs[i].CAdler);
-      if p >= 0 then Add(p, hs[i].CLen, hs[i].ULen, hs[i].Method);
+      if p >= 0 then Add(p, hs[i].CLen, hs[i].ULen, hs[i].Method, hs[i].Filter);
     end;
   { from b_info records: sz_unc, sz_cpr, method; the bytes after them have
     to decode to exactly sz_unc bytes }
@@ -344,7 +346,7 @@ begin
       if NrvDecode(fam, bb, @a[p + 12], sc, PByte(probe), su, got) <> NRV_OK then Continue;
       if got <> su then Continue;
     end;
-    Add(p + 12, sc, su, m);
+    Add(p + 12, sc, su, m, a[p + 9]);
   end;
   probe := nil;
   { file order, the same stream found twice only once }

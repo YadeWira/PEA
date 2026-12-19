@@ -9,8 +9,10 @@
       kind 0: varint length
       kind 1: byte UPX method (2..10 NRV, 14 LZMA), byte level (1..10),
               byte props (LZMA: pb * 45 + lp * 9 + lc; NRV: 0),
+              byte flags (bit 0: UPX filtered it, so no E8/E9 on it),
               varint packed length, varint unpacked length
-    byte    model: 1 = E8/E9 transform, then peacm
+    byte    model: 1 = E8/E9 transform (over each run of segments without
+            flag bit 0, positions counted from the run's start), then peacm
     varint  data length
     then the data through the model: each segment's data, in order, the
     bytes or the unpacked bytes
@@ -49,6 +51,7 @@ implementation
 const
   SEG_RAW = 0;
   SEG_UPX = 1;
+  FLAG_NO_E8 = 1;
   MODEL_CM = 1;
 
 type
@@ -84,11 +87,41 @@ begin
   Inc(n, len);
 end;
 
+type
+  { a run of the data that E8/E9 goes over }
+  TRun = record First, Len: SizeInt; end;
+  TRuns = array of TRun;
+
+{ data[first..first+len) does (e8) or does not get E8/E9: runs that do and
+  touch are one run }
+procedure AddRun(var r: TRuns; first, len: SizeInt; e8: Boolean);
+var n: SizeInt;
+begin
+  if not e8 or (len <= 0) then Exit;
+  n := Length(r);
+  if (n > 0) and (r[n - 1].First + r[n - 1].Len = first) then
+    Inc(r[n - 1].Len, len)
+  else begin
+    SetLength(r, n + 1);
+    r[n].First := first;
+    r[n].Len := len;
+  end;
+end;
+
+procedure E8E9Runs(var d: TBytes; const r: TRuns; encode: Boolean);
+var i: SizeInt;
+begin
+  for i := 0 to High(r) do
+    if encode then E8E9Encode(d, r[i].First, r[i].Len)
+    else E8E9Decode(d, r[i].First, r[i].Len);
+end;
+
 function CodecEncode(const a: TBytes; out st: TCodecStats): TBytes;
 var
   ss: TUpxStreams;
   b, data: TByteBuf;
   cm: TBytes;
+  nodes: TRuns;
   i: SizeInt;
   pos: SizeInt;
   nseg: SizeInt;
@@ -113,6 +146,7 @@ begin
       b.Put(SEG_RAW); b.PutVar(ss[i].Pos - pos);
     end;
     b.Put(SEG_UPX); b.Put(ss[i].Method); b.Put(ss[i].Level); b.Put(ss[i].Props);
+    if ss[i].Filter <> 0 then b.Put(FLAG_NO_E8) else b.Put(0);
     b.PutVar(ss[i].CLen); b.PutVar(ss[i].ULen);
     pos := ss[i].Pos + ss[i].CLen;
   end;
@@ -121,19 +155,27 @@ begin
   end;
   { the data }
   pos := 0;
+  nodes := nil;
   for i := 0 to High(ss) do begin
-    if ss[i].Pos > pos then data.PutBytes(a, pos, ss[i].Pos - pos);
+    if ss[i].Pos > pos then begin
+      AddRun(nodes, data.n, ss[i].Pos - pos, True);
+      data.PutBytes(a, pos, ss[i].Pos - pos);
+    end;
+    AddRun(nodes, data.n, ss[i].ULen, ss[i].Filter = 0);
     data.PutBytes(ss[i].Plain, 0, ss[i].ULen);
     pos := ss[i].Pos + ss[i].CLen;
     Inc(st.Streams);
     Inc(st.PackedBytes, ss[i].CLen);
     Inc(st.PlainBytes, ss[i].ULen);
   end;
-  if pos < Length(a) then data.PutBytes(a, pos, Length(a) - pos);
+  if pos < Length(a) then begin
+    AddRun(nodes, data.n, Length(a) - pos, True);
+    data.PutBytes(a, pos, Length(a) - pos);
+  end;
   b.Put(MODEL_CM);
   b.PutVar(data.n);
   if data.n > 0 then begin
-    E8E9Encode(data.d, 0, data.n);
+    E8E9Runs(data.d, nodes, True);
     cm := CmCompress(data.d, 0, data.n);
     b.PutBytes(cm, 0, Length(cm));
   end;
@@ -143,7 +185,7 @@ end;
 
 type
   TSeg = record
-    Kind, Method, Level, Props: Integer;
+    Kind, Method, Level, Props, Flags: Integer;
     CLen, ULen: QWord;
   end;
 
@@ -158,6 +200,7 @@ var
   re, data: TBytes;
   dlen, dsum: QWord;
   dp: SizeInt;
+  nodes: TRuns;
 
   function Get: Byte;
   begin
@@ -199,6 +242,8 @@ begin
           segs[i].Method := Get;
           segs[i].Level := Get;
           segs[i].Props := Get;
+          segs[i].Flags := Get;
+          if segs[i].Flags > FLAG_NO_E8 then raise ECodec.Create('damaged: unknown segment flags');
           if not UpxRecipeValid(segs[i].Method, segs[i].Level, segs[i].Props) then
             raise ECodec.Create('damaged: an unknown stream recipe');
           segs[i].CLen := GetVar;
@@ -218,7 +263,13 @@ begin
   for i := 0 to nseg - 1 do Inc(dsum, segs[i].ULen);
   if (dlen <> dsum) or (dlen > cap * 64 + 1024 * 1024) then raise ECodec.Create('damaged: the data length');
   data := CmDecompress(c, p, Length(c) - p, dlen);
-  E8E9Decode(data, 0, dlen);
+  nodes := nil;
+  dp := 0;
+  for i := 0 to nseg - 1 do begin
+    AddRun(nodes, dp, segs[i].ULen, (segs[i].Flags and FLAG_NO_E8) = 0);
+    Inc(dp, segs[i].ULen);
+  end;
+  E8E9Runs(data, nodes, False);
   Result := nil;
   SetLength(Result, total);
   o := 0;
