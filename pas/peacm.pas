@@ -6,12 +6,15 @@
 
   Per bit, predictions from:
     - order 0 and 1 (direct tables), orders 2, 3, 4, 6 (hashed tables);
-    - two sparse contexts and an x86 one (the last opcode-like byte with
-      the position since it), which help on machine code;
+    - two sparse contexts;
+    - three x86 contexts from peax86, which follows the instructions: the
+      part of the instruction the byte is in with its opcode (and ModRM),
+      the opcode with the two instructions' opcodes before it, and the
+      opcode and position with the byte before;
     - a match model: the longest earlier occurrence of the last 6 bytes,
       and the bit that followed it;
   mixed by a small neural network whose weights are chosen by the bits
-  of the byte seen so far, then refined by two APM stages.
+  of the byte seen so far and the part of the instruction, then refined by two APM stages.
 
   Each counter is a probability in 22 bits with a hit count in 10: it
   adapts fast while young (2/3, 2/5, ...) and then at about 1/limit; the
@@ -25,7 +28,7 @@ unit peacm;
 
 interface
 
-uses SysUtils;
+uses SysUtils, peax86;
 
 { The CM stream of src[first..first+len). }
 function CmCompress(const src: TBytes; first, len: SizeInt): TBytes;
@@ -120,10 +123,10 @@ end;
 { ------------------------------------------------------------------ model }
 
 const
-  NIN = 12;                    { mixer inputs }
+  NIN = 14;                    { mixer inputs: orders 0-1, the hashed ones, match, bias }
   HBITS_MIN = 16;              { hashed tables: 2^hbits counters each, in buckets of 16; }
   HBITS_MAX = 22;              { hbits follows the data's size (both sides know it) }
-  NHASH = 7;                   { orders 2, 3, 4, 6, sparse 1, sparse 2, x86 }
+  NHASH = 9;                   { orders 2, 3, 4, 6, sparse 1, sparse 2, three x86 }
   MMBITS = 20;                 { match model hash table }
   MINLEN = 6;
   LR = 7;                      { mixer learning rate (shift) }
@@ -145,8 +148,7 @@ type
     bk: array[0..NHASH - 1] of SizeInt;    { this nibble's bucket in each table }
     idx: array[0..NHASH + 1] of PCounter;  { the counters used for this bit }
     { x86 context }
-    lastOp: Byte;
-    opDist: Integer;
+    x86: TX86;
     { match model }
     mmTab: array of LongWord;
     mmPtr: SizeInt;
@@ -183,7 +185,8 @@ begin
   SetLength(m.mmTab, 1 shl MMBITS);
   SetLength(m.mmSM, 64 * 2);
   for i := 0 to High(m.mmSM) do m.mmSM[i] := LongWord(1) shl 31;
-  SetLength(m.w, 256 * NIN);
+  SetLength(m.w, XK_COUNT * 256 * NIN);
+  X86Init(m.x86);
   for i := 0 to High(m.w) do m.w[i] := 1 shl 14;
   SetLength(m.a1, 256 * 33);
   SetLength(m.a2, 65536 * 33);
@@ -209,6 +212,7 @@ end;
 
 { at a byte boundary: the context hashes for the next byte }
 procedure ModelByteContexts(var m: TModel);
+var k: LongWord;
 begin
   m.hh[0] := Hash(1, m.c4 and $FFFF);
   m.hh[1] := Hash(2, m.c4 and $FFFFFF);
@@ -216,7 +220,17 @@ begin
   m.hh[3] := Hash(Hash(4, m.c4), m.c8 and $FFFF);
   m.hh[4] := Hash(5, m.c4 and $FFFF00);         { sparse: bytes 2 and 3 back }
   m.hh[5] := Hash(6, m.c4 and $FF00FF00);       { sparse: bytes 2 and 4 back }
-  m.hh[6] := Hash(7, LongWord(m.lastOp) or (LongWord(Min(m.opDist, 15)) shl 8) or ((m.c4 and $FF) shl 16));
+  { x86: the part of the instruction, the opcode, the field's byte; the
+    opcodes before; the byte before }
+  with m.x86 do begin
+    k := LongWord(Kind) or (LongWord(Op and $3FF) shl 4) or (LongWord(Min(Rem, 7)) shl 14);
+    if Kind >= XK_SIB then k := k or (LongWord(ModRM) shl 17);
+    m.hh[6] := Hash(7, k);
+    m.hh[7] := Hash(LongWord(Kind) or (LongWord(Op and $3FF) shl 4) or $80000000,
+                    LongWord(PrevOp and $3FF) or (LongWord(PrevOp2 and $3FF) shl 10));
+    m.hh[8] := Hash(LongWord(Kind) or (LongWord(Op and $3FF) shl 4) or (LongWord(Pos) shl 14) or $40000000,
+                    m.c4 and $FF);
+  end;
 end;
 
 procedure ApmIndex(const t: array of Word; ctx, pr: Integer; out idx: Integer; out p: Integer);
@@ -286,7 +300,7 @@ begin
   end;
   m.x[NIN - 1] := 256;   { bias }
   { mix }
-  m.wSet := c0;
+  m.wSet := m.x86.Kind * 256 + Integer(c0);
   wbase := m.wSet * NIN;
   dot := 0;
   for i := 0 to NIN - 1 do Inc(dot, Int64(m.x[i]) * m.w[wbase + i]);
@@ -338,11 +352,7 @@ begin
     m.c4 := (m.c4 shl 8) or b;
     m.c0 := 1;
     m.bitPos := 0;
-    { x86: E8/E9/0F/FF-like bytes start an instruction worth remembering }
-    if (b = $E8) or (b = $E9) or (b = $0F) or (b = $FF) or (b = $8B) or (b = $89) or (b = $83) or (b = $C7) or (b = $48) then begin
-      m.lastOp := b; m.opDist := 0;
-    end else
-      Inc(m.opDist);
+    X86Step(m.x86, b);
     { match model: follow the match, or look up a new one }
     if m.mmLen > 0 then begin
       Inc(m.mmLen);
