@@ -61,10 +61,10 @@ what it found ([details][wHandles]).
 
 ## Install
 
-There is no release yet. CI builds and tests the command for Linux
-(x86-64, x86, arm64), macOS (Apple silicon) and Windows (x64, x86), and a
-`.pea` made on one opens on any other ([platforms][wPlat]); to build it
-yourself, see [Building](#building).
+From the [latest release][relLink]: Linux (x86-64, x86, arm64; glibc 2.34
+or later), macOS (Apple silicon) or Windows (x64, and x86 on XP and later,
+checked in VMs); a `.pea` made on one opens on any other ([installing][wInstall],
+[platforms][wPlat]). To build it yourself, see [Building](#building).
 
 ```sh
 pea a -o packed/ bin/*          # compress many
@@ -211,6 +211,7 @@ MIT, see `LICENSE`. PEA's LZMA coder is a port of Igor Pavlov's LZMA SDK
 [wBugs]: https://github.com/YadeWira/PEA/wiki/Reporting-bugs
 [wPlugin]: https://github.com/YadeWira/PEA/wiki/The-zpaq-std-plugin
 [wLib]: https://github.com/YadeWira/PEA/wiki/Library-and-7-Zip
+[wInstall]: https://github.com/YadeWira/PEA/wiki/Installing
 [wPlat]: https://github.com/YadeWira/PEA/wiki/Platforms
 [wBuild]: https://github.com/YadeWira/PEA/wiki/Building
 [wHow]: https://github.com/YadeWira/PEA/wiki/How-it-works
