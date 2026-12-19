@@ -57,7 +57,7 @@ the rest: the data, coded by the model (model 2: each block's stream,
           in order)
 ```
 
-**Model 2** (since 0.0.2). The data, after E8/E9, is cut into blocks of
+**Model 2** (since 0.1.0). The data, after E8/E9, is cut into blocks of
 the block size (the last one what is left), and each is coded by the
 model on its own, from an empty state: a reader can decode them at the
 same time. The writer uses model 2 when the data is longer than 8 MiB,
@@ -111,7 +111,7 @@ declared size or data length beyond what the original's declared size
 allows, and a payload that ends early. `x` and `t` also refuse a declared
 original above `--max-output` (256 MiB by default) before decoding.
 
-## The runnable form (`.pex`, `pea exe`), since 0.0.2
+## The runnable form (`.pex`, `pea exe`), since 0.1.0
 
 `pea exe` writes a program that is still a program. Linux x86-64 only for
 now. The file is the loader, then the payload, then a 64-byte trailer:

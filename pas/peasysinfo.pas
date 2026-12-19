@@ -21,7 +21,7 @@ type
   TCpuPath = (cpPlain);
 
 const
-  PEA_VERSION = '0.0.1';
+  PEA_VERSION = '0.1.0';
   CPU_PATH_NAMES: array[TCpuPath] of string = ('plain');
   ISSUES_URL = 'https://github.com/YadeWira/PEA/issues';
 
@@ -81,14 +81,33 @@ begin
   a := ra; b := rb; c := rc; d := rd;
 end;
 {$endif}
+{$ifdef CPUI386}
+{$asmmode intel}
+procedure CpuId(leaf, sub: LongWord; out a, b, c, d: LongWord);
+var ra, rb, rc, rd: LongWord;
+begin
+  asm
+    push ebx
+    mov eax, leaf
+    mov ecx, sub
+    cpuid
+    mov ra, eax
+    mov rb, ebx
+    mov rc, ecx
+    mov rd, edx
+    pop ebx
+  end ['eax', 'ecx', 'edx'];
+  a := ra; b := rb; c := rc; d := rd;
+end;
+{$endif}
 
 function CpuName: string;
-{$ifdef CPUX86_64} var b, c, d, top: LongWord; leaf: LongWord; i: Integer; regs: array[0..3] of LongWord;
+{$if defined(CPUX86_64) or defined(CPUI386)} var b, c, d, top: LongWord; leaf: LongWord; i: Integer; regs: array[0..3] of LongWord;
                    raw: array[0..47] of Char; {$endif}
 {$ifdef LINUX} var f: TStringList; k: Integer; {$endif}
 begin
   Result := '';
-  {$ifdef CPUX86_64}
+  {$if defined(CPUX86_64) or defined(CPUI386)}
   CpuId($80000000, 0, top, b, c, d);
   if top >= $80000004 then begin
     for leaf := $80000002 to $80000004 do begin
@@ -120,6 +139,7 @@ begin
     end;
   end;
   {$endif}
+  if Result = '' then Result := 'unknown';
 end;
 
 function ParseCpuPath(const s: string; out p: TCpuPath): Boolean;

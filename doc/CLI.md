@@ -43,7 +43,9 @@ starts faster than a UPX-packed program and `pea x` gives the original back
 byte for byte, which UPX's `-d` does not guarantee. The packed program is
 checked at pack time (decoded and compared) before it is written. A program
 that reads its own path sees a `/memfd:...` path, not the file's: it runs
-from memory. Other platforms are not packed yet.
+from memory. A `.pex` runs on Linux 3.19 or later (`memfd_create` and
+`execveat`), with no library of its own: the loader needs nothing but the
+kernel. Other platforms are not packed yet.
 
 | switch | what it does |
 |---|---|
