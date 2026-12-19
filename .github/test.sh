@@ -32,7 +32,7 @@ echo "every sample back"
 # test binary itself), run it, and check pea x gives it back byte for byte.
 # Elsewhere only test_exe runs (the loader is this platform's, so a .pex
 # runs only on Linux x86-64).
-if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && ! { [ -n "${CC:-}" ] && case "$CC $FPC" in *-m32*|*i386*) true ;; *) false ;; esac; }; then
+if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && ! { [ -n "${CC:-}" ] && case "$CC ${FPC:-}" in *-m32*|*i386*) true ;; *) false ;; esac; }; then
   E="$OUT/exe"; rm -rf "$E"; mkdir -p "$E"
   cp "$T/test_blake3" "$E/prog"
   OUT_BEFORE=$("$E/prog" pas/tests/kat.txt | tail -1)
