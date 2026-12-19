@@ -47,12 +47,23 @@ per segment:
     byte    flags: bit 0 = UPX filtered the stream (no E8/E9 over it)
     varint  packed length (the stream's bytes in the original), > 0
     varint  unpacked length, > 0
-byte    model: 1
+byte    model: 1 = one stream, 2 = in blocks
 varint  data length: the sum of the segments' lengths (kind 0) and
         unpacked lengths (kind 1)
 then:   each kind 2 segment's bytes, in order
-the rest: the data, coded by the model
+model 2: varint  block size, 2^20 .. 2^30, below the data length
+         per block: varint its stream's length
+the rest: the data, coded by the model (model 2: each block's stream,
+          in order)
 ```
+
+**Model 2** (since 0.0.2). The data, after E8/E9, is cut into blocks of
+the block size (the last one what is left), and each is coded by the
+model on its own, from an empty state: a reader can decode them at the
+same time. The writer uses model 2 when the data is longer than 8 MiB,
+with as few blocks as 8 MiB allows, all of the same size but the last;
+model 1 otherwise, which is what 0.0.1 wrote. The block size is in the
+stream, so a reader takes any size in range.
 
 **Kind 2.** The writer looks at the bytes outside UPX's streams in blocks
 of 64 KiB, counted from each run's start. A block of at least 4 KiB
