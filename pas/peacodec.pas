@@ -39,7 +39,7 @@ unit peacodec;
 
 interface
 
-uses SysUtils, peaupx, peacm, peablocks;
+uses SysUtils, peaupx, peacm, peablocks, peafilter;
 
 type
   ECodec = class(Exception);
@@ -79,6 +79,9 @@ const
   STORE_MIN = 4096;
   MODEL_CM = 1;
   MODEL_CM_BLOCKS = 2;
+  { added to the model byte: a list of table filters (peafilter) follows
+    the data length }
+  MODEL_FILTERED = $80;
 
 type
   TByteBuf = record
@@ -201,6 +204,46 @@ var
   segs: array of TSegE;
   nseg, i: SizeInt;
   pos: SizeInt;
+  found, filters: TFilters;
+  modelByte: Integer;
+
+  { the filters found in the original, moved to where their bytes are in
+    the data: those that lie whole in one stretch of bytes for the model }
+  procedure MapFilters;
+  var i, k, n: SizeInt; dp: SizeInt;
+  begin
+    filters := nil;
+    n := 0;
+    found := FindFilters(a);
+    dp := 0; k := 0;
+    for i := 0 to nseg - 1 do begin
+      if segs[i].Kind = SEG_STORE then Continue;
+      if segs[i].Kind = SEG_UPX then begin Inc(dp, ss[segs[i].Stream].ULen); Continue; end;
+      while (k <= High(found)) and (found[k].First < segs[i].Pos) do Inc(k);
+      while (k <= High(found)) and (found[k].First + found[k].Len <= segs[i].Pos + segs[i].Len) do begin
+        if n >= Length(filters) then SetLength(filters, 2 * n + 8);
+        filters[n] := found[k];
+        filters[n].First := dp + (found[k].First - segs[i].Pos);
+        Inc(n);
+        Inc(k);
+      end;
+      Inc(dp, segs[i].Len);
+    end;
+    SetLength(filters, n);
+  end;
+
+  procedure PutFilters;
+  var i, last: SizeInt;
+  begin
+    b.PutVar(Length(filters));
+    last := 0;
+    for i := 0 to High(filters) do begin
+      b.PutVar(filters[i].First - last);
+      b.PutVar(filters[i].Len);
+      b.Put(filters[i].W); b.Put(filters[i].S); b.Put(filters[i].R);
+      last := filters[i].First + filters[i].Len;
+    end;
+  end;
 
   procedure AddSeg(kind: Integer; p, len, stream: SizeInt);
   begin
@@ -276,12 +319,17 @@ begin
           data.PutBytes(Plain, 0, ULen);
         end;
     end;
-  if data.n > CmBlockTarget then b.Put(MODEL_CM_BLOCKS) else b.Put(MODEL_CM);
+  MapFilters;
+  if data.n > CmBlockTarget then modelByte := MODEL_CM_BLOCKS else modelByte := MODEL_CM;
+  if filters <> nil then modelByte := modelByte or MODEL_FILTERED;
+  b.Put(modelByte);
   b.PutVar(data.n);
+  if filters <> nil then PutFilters;
   { the stored bytes }
   for i := 0 to nseg - 1 do
     if segs[i].Kind = SEG_STORE then b.PutBytes(a, segs[i].Pos, segs[i].Len);
   if data.n > 0 then begin
+    for i := 0 to High(filters) do FilterForward(data.d, filters[i]);
     E8E9Runs(data.d, nodes, True);
     if data.n > CmBlockTarget then begin
       bsz := CmBlockSize(data.n);
@@ -354,6 +402,9 @@ var
   dp, sp: SizeInt;
   nodes: TRuns;
   model: Integer;
+  filtered: Boolean;
+  filters: TFilters;
+  fend: QWord;
   bsize, nblk, k: SizeInt;
   bv, bl: QWord;
   bpos, blen: array of SizeInt;
@@ -414,12 +465,35 @@ begin
     Inc(total, segs[i].CLen);
   end;
   model := Get;
+  filtered := (model and MODEL_FILTERED) <> 0;
+  model := model and not MODEL_FILTERED;
   if (model <> MODEL_CM) and (model <> MODEL_CM_BLOCKS) then raise ECodec.Create('damaged: an unknown model');
   dlen := GetVar;
   dsum := 0;
   for i := 0 to nseg - 1 do
     if segs[i].Kind <> SEG_STORE then Inc(dsum, segs[i].ULen);
   if (dlen <> dsum) or (dlen > cap * 64 + 1024 * 1024) then raise ECodec.Create('damaged: the data length');
+  filters := nil;
+  if filtered then begin
+    { in order, none past the data, none over another }
+    bv := GetVar;
+    if (bv = 0) or (bv > QWord(Length(c)) div 5) then raise ECodec.Create('damaged: the filter list');
+    SetLength(filters, SizeInt(bv));
+    fend := 0;
+    for i := 0 to High(filters) do begin
+      bv := GetVar;
+      if bv > dlen - fend then raise ECodec.Create('damaged: a filter past the data');
+      Inc(fend, bv);
+      filters[i].First := SizeInt(fend);
+      bv := GetVar;
+      if (bv = 0) or (bv > dlen - fend) then raise ECodec.Create('damaged: a filter past the data');
+      filters[i].Len := SizeInt(bv);
+      Inc(fend, bv);
+      filters[i].W := Get; filters[i].S := Get; filters[i].R := Get;
+      if not FilterValid(filters[i].W, filters[i].S, filters[i].R) then
+        raise ECodec.Create('damaged: an unknown filter');
+    end;
+  end;
   { the stored bytes come first }
   sp := p;
   for i := 0 to nseg - 1 do
@@ -465,6 +539,7 @@ begin
       Inc(dp, segs[i].ULen);
     end;
   E8E9Runs(data, nodes, False);
+  for i := 0 to High(filters) do FilterBackward(data, filters[i]);
   Result := nil;
   SetLength(Result, total);
   o := 0;

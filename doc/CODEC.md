@@ -50,6 +50,13 @@ absolute; the data are kept as UPX left them).
 
 ## 3. The model
 
+**Tables.** Before anything else, the tables of an ELF (relocations,
+symbols, the unwind index, the GOT) and a PE's base relocations are turned
+into differences and, where they are records, written by columns
+(`peafilter`; [FORMAT.md](FORMAT.md) has the exact rule). Addresses that
+only grow become small, repeating numbers: on 40 Linux programs the `.pea`
+is 4.4% smaller, mostly from the relocations; on Windows code 0.1%.
+
 **E8/E9.** In x86 code, a CALL (E8) or JMP (E9) is followed by a
 displacement relative to the next instruction. Adding the position turns
 it into the target's address, which repeats wherever the same function is

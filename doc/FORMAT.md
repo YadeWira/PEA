@@ -47,9 +47,13 @@ per segment:
     byte    flags: bit 0 = UPX filtered the stream (no E8/E9 over it)
     varint  packed length (the stream's bytes in the original), > 0
     varint  unpacked length, > 0
-byte    model: 1 = one stream, 2 = in blocks
+byte    model: 1 = one stream, 2 = in blocks; + 128 when the data is
+        filtered
 varint  data length: the sum of the segments' lengths (kind 0) and
         unpacked lengths (kind 1)
+if filtered (below):
+        varint  filter count, > 0
+        per filter: varint gap, varint length (> 0), byte W, byte S, byte R
 then:   each kind 2 segment's bytes, in order
 model 2: varint  block size, 2^20 .. 2^30, below the data length
          per block: varint its stream's length
@@ -77,7 +81,24 @@ segment's bytes, a kind 1 segment's unpacked bytes (kind 2 segments are
 not part of it). Before coding, E8/E9 (below) goes over
 each run of consecutive segments whose flag bit 0 is clear (kind 0
 segments count as clear), with positions counted from the start of the
-run. The model codes the result ([CODEC.md](CODEC.md)).
+run. The filters, when there are any, go over the data before E8/E9. The
+model codes the result ([CODEC.md](CODEC.md)).
+
+**Filters** (after 0.1.0) turn the tables of an executable into small,
+repeating numbers. Each one covers a region of the data: it starts `gap`
+bytes after the end of the one before (the first: after the data's start)
+and is `length` bytes long, inside the data. Forward: if W is not 0 (it
+is 1, 2, 4 or 8, and S is 1..255), each W-byte little-endian number of the
+region, from the last to the S-th, has the number S before it subtracted,
+modulo 2^(8W); W = 0 has S = 0. Then, if R is not 0 (2..255), the region's
+whole R-byte records are written by columns: every record's byte 0, then
+every record's byte 1, and so on. Bytes past the last whole number or
+record stay. A reader undoes E8/E9 first, then each filter (columns to
+records, then the sums from the start). It reads no executable: the list
+says everything. The writer takes the regions from the original's ELF
+section headers (relocations, symbol tables, `.eh_frame_hdr`, `.got`,
+`.got.plt`, `.init_array`) or PE's `.reloc`, when they lie in bytes of a
+kind 0 segment (`pas/peafilter.pas`).
 
 **Rebuilding a UPX stream.** The packed bytes of a kind 1 segment are:
 
@@ -107,6 +128,7 @@ to `n - 5` and subtracts. Only the three low bytes of a displacement change.
 
 A reader refuses (as damaged) a segment count above the payload's size,
 a segment kind, method, level, props or flags value not listed above, a
+filter past the data or with a W, S or R not listed above, a
 declared size or data length beyond what the original's declared size
 allows, and a payload that ends early. `x` and `t` also refuse a declared
 original above `--max-output` (256 MiB by default) before decoding.
