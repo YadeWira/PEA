@@ -28,6 +28,13 @@ for f in tests/samples/*; do
   cmp -s "$f" "$D/x/$n" || { echo "FAIL: $n does not come back"; exit 1; }
 done
 echo "every sample back"
+# the .pea files earlier releases wrote keep opening
+for p in tests/compat/*.pea; do
+  n=$(basename "$p"); n=${n%.0.1.0.pea}
+  "$OUT/pea" x -q -f --no-sync "$p" -o "$D/x/old-$n"
+  cmp -s "tests/samples/$n" "$D/x/old-$n" || { echo "FAIL: $p does not open as it did"; exit 1; }
+done
+echo "earlier releases' files open"
 # the model in blocks: its payload goes into hash.txt with the samples'
 "$T/test_blocks" "$D/blocks.payload" | tail -1
 # the runnable mode (pea exe): on Linux x86-64, pack a real program (the

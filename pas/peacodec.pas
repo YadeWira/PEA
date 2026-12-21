@@ -82,6 +82,8 @@ const
   { added to the model byte: a list of table filters (peafilter) follows
     the data length }
   MODEL_FILTERED = $80;
+  { added for the model's version 2 (peacm); without it, version 1 }
+  MODEL_V2 = $40;
 
 type
   TByteBuf = record
@@ -322,7 +324,7 @@ begin
   MapFilters;
   if data.n > CmBlockTarget then modelByte := MODEL_CM_BLOCKS else modelByte := MODEL_CM;
   if filters <> nil then modelByte := modelByte or MODEL_FILTERED;
-  b.Put(modelByte);
+  b.Put(modelByte or MODEL_V2);
   b.PutVar(data.n);
   if filters <> nil then PutFilters;
   { the stored bytes }
@@ -333,14 +335,14 @@ begin
     E8E9Runs(data.d, nodes, True);
     if data.n > CmBlockTarget then begin
       bsz := CmBlockSize(data.n);
-      if checked then blocks := CmCompressBlocksChecked(data.d, 0, data.n, bsz)
-      else blocks := CmCompressBlocks(data.d, 0, data.n, bsz);
+      if checked then blocks := CmCompressBlocksChecked(data.d, 0, data.n, bsz, CM_V2)
+      else blocks := CmCompressBlocks(data.d, 0, data.n, bsz, CM_V2);
       b.PutVar(bsz);
       for i := 0 to High(blocks) do b.PutVar(Length(blocks[i]));
       for i := 0 to High(blocks) do b.PutBytes(blocks[i], 0, Length(blocks[i]));
     end else begin
-      if checked then cm := CmCompressChecked(data.d, 0, data.n)
-      else cm := CmCompress(data.d, 0, data.n);
+      if checked then cm := CmCompressChecked(data.d, 0, data.n, CM_V2)
+      else cm := CmCompress(data.d, 0, data.n, CM_V2);
       b.PutBytes(cm, 0, Length(cm));
     end;
   end;
@@ -403,6 +405,7 @@ var
   nodes: TRuns;
   model: Integer;
   filtered: Boolean;
+  ver: Integer;
   filters: TFilters;
   fend: QWord;
   bsize, nblk, k: SizeInt;
@@ -466,7 +469,8 @@ begin
   end;
   model := Get;
   filtered := (model and MODEL_FILTERED) <> 0;
-  model := model and not MODEL_FILTERED;
+  if (model and MODEL_V2) <> 0 then ver := CM_V2 else ver := CM_V1;
+  model := model and not (MODEL_FILTERED or MODEL_V2);
   if (model <> MODEL_CM) and (model <> MODEL_CM_BLOCKS) then raise ECodec.Create('damaged: an unknown model');
   dlen := GetVar;
   dsum := 0;
@@ -506,7 +510,7 @@ begin
       if QWord(Length(known)) <> dlen then raise ECodec.Create('the checked data is not the stream''s length');
       data := Copy(known);
     end else
-      data := CmDecompress(c, p, Length(c) - p, dlen);
+      data := CmDecompress(c, p, Length(c) - p, dlen, ver);
   end else begin
     bv := GetVar;
     if (bv < CM_BLOCK_MIN) or (bv > CM_BLOCK_MAX) then raise ECodec.Create('damaged: the block size');
@@ -529,7 +533,7 @@ begin
       if QWord(Length(known)) <> dlen then raise ECodec.Create('the checked data is not the stream''s length');
       data := Copy(known);
     end else
-      data := CmDecompressBlocks(c, bpos, blen, bsize, SizeInt(dlen));
+      data := CmDecompressBlocks(c, bpos, blen, bsize, SizeInt(dlen), ver);
   end;
   nodes := nil;
   dp := 0;

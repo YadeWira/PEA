@@ -31,12 +31,19 @@ interface
 uses SysUtils, peax86;
 
 { The CM stream of src[first..first+len). }
-function CmCompress(const src: TBytes; first, len: SizeInt): TBytes;
+const
+  { the model's versions: 1 is 0.0.1's and 0.1.0's, kept to open their
+    files; 2 has more contexts and is what is written. A stream says
+    nothing about its version: the payload's model byte does. }
+  CM_V1 = 1;
+  CM_V2 = 2;
+
+function CmCompress(const src: TBytes; first, len: SizeInt; ver: Integer): TBytes;
 
 { outLen bytes from the CM stream c[first..first+clen). Past its end the
   stream reads as zeros: a damaged stream gives other bytes, never a fault;
   the layer above checks size and hash. }
-function CmDecompress(const c: TBytes; first, clen: SizeInt; outLen: SizeInt): TBytes;
+function CmDecompress(const c: TBytes; first, clen: SizeInt; outLen: SizeInt; ver: Integer): TBytes;
 
 { A CM stream on its way from the encoder to a checker on another thread:
   chunks that never move, and the count of bytes the encoder has handed
@@ -50,6 +57,7 @@ type
     done: Boolean;             { the encoder has finished: count is final }
     ev: PRTLEvent;             { set at each hand-over and at the end }
     written: SizeInt;          { the encoder's own count }
+    ver: Integer;              { CM_V1 or CM_V2, for both ends }
   end;
 
 { The CM stream of src[first..first+len) into pipe (CmPipeInit first);
@@ -62,7 +70,7 @@ procedure CmCompressPipe(const src: TBytes; first, len: SizeInt; var pipe: TCmPi
   is not. }
 function CmDecodeCheck(var pipe: TCmPipe; outLen: SizeInt; expect: PByte): Boolean;
 
-procedure CmPipeInit(var pipe: TCmPipe; len: SizeInt);
+procedure CmPipeInit(var pipe: TCmPipe; len: SizeInt; ver: Integer);
 procedure CmPipeDone(var pipe: TCmPipe);
 { the stream, once the encoder has finished }
 function CmPipeBytes(const pipe: TCmPipe): TBytes;
@@ -152,16 +160,27 @@ end;
 { ------------------------------------------------------------------ model }
 
 const
-  NIN = 14;                    { mixer inputs: orders 0-1, the hashed ones, match, bias }
+  { mixer inputs: orders 0-1, the hashed ones, match, bias }
+  NIN1 = 14;
+  NIN2 = 19;
+  NIN_MAX = NIN2;
   HBITS_MIN = 16;              { hashed tables: 2^hbits counters each, in buckets of 16; }
-  HBITS_MAX = 22;              { hbits follows the data's size (both sides know it) }
-  NHASH = 9;                   { orders 2, 3, 4, 6, sparse 1, sparse 2, three x86 }
+  { hbits follows the data's size (both sides know it) }
+  HBITS_MAX1 = 22;
+  HBITS_MAX2 = 21;
+  { version 1: orders 2, 3, 4, 6, sparse 1, sparse 2, three x86.
+    version 2: orders 2, 3, 4, 12, sparse 1, three x86, one more sparse, one
+    with the instructions before, and four by the position in a record }
+  NHASH1 = 9;
+  NHASH2 = 14;
+  NHASH_MAX = NHASH2;
   MMBITS = 20;                 { match model hash table }
   MINLEN = 6;
   LR = 7;                      { mixer learning rate (shift) }
 
 type
   TModel = record
+    ver, nh, nin: Integer;     { version, hashed tables, mixer inputs }
     c0: LongWord;              { 1 + the bits of the current byte so far }
     c4: LongWord;              { the last 4 bytes }
     c8: LongWord;              { the 4 before them }
@@ -172,11 +191,11 @@ type
     t0: array of LongWord;     { order 0: 256 }
     t1: array of LongWord;     { order 1: 65536 }
     thMem: array of LongWord;  { the hashed tables' memory }
-    th: PLongWord;             { hashed: NHASH * 2^hbits, from a 64-byte boundary }
+    th: PLongWord;             { hashed: nh * 2^hbits, from a 64-byte boundary }
     hbits: Integer;
-    hh: array[0..NHASH - 1] of LongWord;   { this byte's context hashes }
-    bk: array[0..NHASH - 1] of SizeInt;    { this nibble's bucket in each table }
-    idx: array[0..NHASH + 1] of PCounter;  { the counters used for this bit }
+    hh: array[0..NHASH_MAX - 1] of LongWord;   { this byte's context hashes }
+    bk: array[0..NHASH_MAX - 1] of SizeInt;    { this nibble's bucket in each table }
+    idx: array[0..NHASH_MAX + 1] of PCounter;  { the counters used for this bit }
     { x86 context }
     x86: TX86;
     { match model }
@@ -187,8 +206,8 @@ type
     mmSM: array of LongWord;   { by (length bucket, expected bit) }
     mmIdx: Integer;
     { mixer }
-    w: array of Integer;       { 256 sets of NIN weights }
-    x: array[0..NIN - 1] of Integer;
+    w: array of Integer;       { sets of nin weights }
+    x: array[0..NIN_MAX - 1] of Integer;
     wSet: Integer;
     w2: array of Integer;      { the second mixer: by the byte before and the bit's position }
     wSet2: Integer;
@@ -200,29 +219,36 @@ type
     pr: Integer;               { final, 12 bits }
   end;
 
-procedure ModelInit(var m: TModel; size: SizeInt);
-var i: Integer;
+procedure ModelInit(var m: TModel; size: SizeInt; ver: Integer);
+var i, hmax: Integer;
 begin
   m := Default(TModel);
+  m.ver := ver;
+  if ver = CM_V1 then begin
+    m.nh := NHASH1; m.nin := NIN1; hmax := HBITS_MAX1;
+  end else begin
+    m.nh := NHASH2; m.nin := NIN2; hmax := HBITS_MAX2;
+  end;
   m.c0 := 1;
   SetLength(m.hist, size + 8);
   SetLength(m.t0, 256 * 1);
   SetLength(m.t1, 65536);
   { about two counters per bit of data: a small file needs small tables }
   m.hbits := HBITS_MIN;
-  while (m.hbits < HBITS_MAX) and ((Int64(1) shl m.hbits) < Int64(size) * 2) do Inc(m.hbits);
+  while (m.hbits < hmax) and ((Int64(1) shl m.hbits) < Int64(size) * 2) do Inc(m.hbits);
   { a bucket is 64 bytes: aligned, it is one cache line }
-  SetLength(m.thMem, (NHASH shl m.hbits) + 16);
+  SetLength(m.thMem, (m.nh shl m.hbits) + 16);
   m.th := PLongWord(m.thMem);
   while (PtrUInt(m.th) and 63) <> 0 do Inc(m.th);
   for i := 0 to High(m.t0) do m.t0[i] := LongWord(1) shl 31;
   for i := 0 to High(m.t1) do m.t1[i] := LongWord(1) shl 31;
-  for i := 0 to (NHASH shl m.hbits) - 1 do m.th[i] := LongWord(1) shl 31;
+  for i := 0 to (m.nh shl m.hbits) - 1 do m.th[i] := LongWord(1) shl 31;
   SetLength(m.mmTab, 1 shl MMBITS);
   SetLength(m.mmSM, 64 * 2);
   for i := 0 to High(m.mmSM) do m.mmSM[i] := LongWord(1) shl 31;
-  SetLength(m.w, XK_COUNT * 256 * NIN);
-  SetLength(m.w2, 256 * 8 * NIN);
+  SetLength(m.w, XK_COUNT * 256 * m.nin);
+  if ver = CM_V1 then SetLength(m.w2, 256 * 8 * m.nin)
+  else SetLength(m.w2, XK_COUNT * 1024 * m.nin);
   X86Init(m.x86);
   for i := 0 to High(m.w) do m.w[i] := 1 shl 14;
   SetLength(m.a1, 256 * 33);
@@ -249,7 +275,7 @@ end;
 
 { at a byte boundary: the context hashes for the next byte }
 procedure ModelByteContexts(var m: TModel);
-var k: LongWord;
+var k, kx: LongWord; at4: LongWord; i: Integer;
 begin
   m.hh[0] := Hash(1, m.c4 and $FFFF);
   m.hh[1] := Hash(2, m.c4 and $FFFFFF);
@@ -268,6 +294,24 @@ begin
     m.hh[8] := Hash(LongWord(Kind) or (LongWord(Op and $3FF) shl 4) or (LongWord(Pos) shl 14) or $40000000,
                     m.c4 and $FF);
   end;
+  if m.ver = CM_V1 then Exit;
+  { version 2: order 6 and the second sparse context make way for the
+    ones below }
+  m.hh[3] := m.hh[6];
+  m.hh[5] := m.hh[7];
+  m.hh[6] := m.hh[8];
+  at4 := LongWord(m.pos and 3);
+  m.hh[7] := Hash(33, m.c4 and $E0E0E0);        { the last three bytes' kinds }
+  { tables of 4- and 8-byte fields: the bytes one and two fields back, at
+    this place }
+  m.hh[8] := Hash(40, (m.c4 and $FF000000) or ((m.c8 shr 8) and $FF0000) or at4);
+  m.hh[9] := Hash(34, (at4 shl 24) or (m.c4 and $FF000000) or (m.c8 and $FF0000));
+  m.hh[10] := Hash(Hash(31, m.c4), m.c8);       { order 8 }
+  m.hh[11] := Hash(43, m.c4 and $F0F0F0F0);
+  kx := LongWord(m.x86.PrevOp and $3FF) or (LongWord(m.x86.PrevOp2 and $3FF) shl 10);
+  i := m.x86.Op and $3FF;
+  m.hh[12] := Hash(Hash(38, kx), LongWord(m.x86.Kind) or (LongWord(i) shl 4) or ((m.c4 and $FF) shl 16));
+  m.hh[13] := Hash(42, m.c4 and $FF000000);     { the fourth byte back }
 end;
 
 { at bit 0 and bit 4: each table's bucket for this nibble. The bucket's
@@ -275,19 +319,19 @@ end;
   context is taken over, its counters reset. }
 procedure ModelBuckets(var m: TModel);
 var i, k: Integer; h: LongWord; b: SizeInt; mask: LongWord;
-  hs: array[0..NHASH - 1] of LongWord;
+  hs: array[0..NHASH_MAX - 1] of LongWord;
 begin
   { the addresses first, each prefetched, so that the cache misses of all
     the tables overlap instead of coming one after the other }
   mask := (LongWord(1) shl m.hbits - 1) shr 4;
-  for i := 0 to NHASH - 1 do begin
+  for i := 0 to m.nh - 1 do begin
     if m.bitPos = 0 then h := m.hh[i] else h := Hash(m.hh[i], m.c0);
     hs[i] := h;
     b := (SizeInt(i) shl m.hbits) + SizeInt((h and mask) shl 4);
     m.bk[i] := b;
     Prefetch(m.th[b]);
   end;
-  for i := 0 to NHASH - 1 do begin
+  for i := 0 to m.nh - 1 do begin
     b := m.bk[i];
     h := (hs[i] shr 8) or 1;
     if m.th[b] <> h then begin
@@ -313,9 +357,9 @@ begin
   m.idx[1] := @m.t1[(c0 or ((m.c4 and $FF) shl 8)) and $FFFF];
   if m.bitPos < 4 then j := c0
   else j := (c0 and ((1 shl (m.bitPos - 4)) - 1)) or (1 shl (m.bitPos - 4));
-  for i := 0 to NHASH - 1 do
+  for i := 0 to m.nh - 1 do
     m.idx[2 + i] := @m.th[m.bk[i] + j];
-  for i := 0 to NHASH + 1 do
+  for i := 0 to m.nh + 1 do
     m.x[i] := Stretch(CounterP(m.idx[i]^));
   { match model }
   if m.mmLen > 0 then begin
@@ -323,19 +367,21 @@ begin
     m.mmBit := expected;
     if m.mmLen < 16 then lb := m.mmLen else if m.mmLen < 64 then lb := 16 + (m.mmLen - 16) div 4 else lb := 28 + Min((m.mmLen - 64) div 32, 31 - 28);
     m.mmIdx := lb * 2 + expected;
-    m.x[NHASH + 2] := Stretch(CounterP(m.mmSM[m.mmIdx]));
+    m.x[m.nh + 2] := Stretch(CounterP(m.mmSM[m.mmIdx]));
   end else begin
     m.mmIdx := -1;
-    m.x[NHASH + 2] := 0;
+    m.x[m.nh + 2] := 0;
   end;
-  m.x[NIN - 1] := 256;   { bias }
+  { in version 1 the input between the match's and the bias stays 0 }
+  m.x[m.nin - 1] := 256;   { bias }
   { mix }
   m.wSet := m.x86.Kind * 256 + Integer(c0);
-  m.wSet2 := Integer((m.c4 and $FF) shl 3) or m.bitPos;
-  pw := @m.w[m.wSet * NIN];
-  pw2 := @m.w2[m.wSet2 * NIN];
+  if m.ver = CM_V1 then m.wSet2 := Integer((m.c4 and $FF) shl 3) or m.bitPos
+  else m.wSet2 := m.x86.Kind * 1024 + (m.x86.Op and $3FF);
+  pw := @m.w[m.wSet * m.nin];
+  pw2 := @m.w2[m.wSet2 * m.nin];
   dot := 0; dot2 := 0;
-  for i := 0 to NIN - 1 do begin
+  for i := 0 to m.nin - 1 do begin
     xi := m.x[i];
     Inc(dot, Int64(xi) * pw[i]);
     Inc(dot2, Int64(xi) * pw2[i]);
@@ -381,14 +427,14 @@ begin
   { counters }
   CounterUpdate(m.idx[0]^, y, 60);
   CounterUpdate(m.idx[1]^, y, 250);
-  for i := 2 to NHASH + 1 do CounterUpdate(m.idx[i]^, y, 4);
+  for i := 2 to m.nh + 1 do CounterUpdate(m.idx[i]^, y, 4);
   if m.mmIdx >= 0 then CounterUpdate(m.mmSM[m.mmIdx], y, 1000);
   { mixer }
   err := ((y shl 12) - m.prA) * LR;
   err2 := ((y shl 12) - m.prB) * LR;
-  pw := @m.w[m.wSet * NIN];
-  pw2 := @m.w2[m.wSet2 * NIN];
-  for i := 0 to NIN - 1 do begin
+  pw := @m.w[m.wSet * m.nin];
+  pw2 := @m.w2[m.wSet2 * m.nin];
+  for i := 0 to m.nin - 1 do begin
     { |x * err| < 2^11 * 2^15: no overflow in 32 bits }
     xi := m.x[i];
     v := pw[i] + SarLongint(xi * err, 14);
@@ -444,7 +490,7 @@ end;
 
 { ------------------------------------------------------- arithmetic coder }
 
-function CmCompress(const src: TBytes; first, len: SizeInt): TBytes;
+function CmCompress(const src: TBytes; first, len: SizeInt; ver: Integer): TBytes;
 var
   m: TModel;
   x1, x2, xmid: LongWord;
@@ -461,7 +507,7 @@ var
   end;
 
 begin
-  ModelInit(m, len);
+  ModelInit(m, len, ver);
   ModelByteContexts(m);
   outb := nil; n := 0;
   SetLength(outb, len div 2 + 1024);
@@ -487,7 +533,7 @@ begin
   Result := outb;
 end;
 
-function CmDecompress(const c: TBytes; first, clen: SizeInt; outLen: SizeInt): TBytes;
+function CmDecompress(const c: TBytes; first, clen: SizeInt; outLen: SizeInt; ver: Integer): TBytes;
 var
   m: TModel;
   x1, x2, xmid, x: LongWord;
@@ -507,7 +553,7 @@ var
 begin
   Result := nil;
   SetLength(Result, outLen);
-  ModelInit(m, outLen);
+  ModelInit(m, outLen, ver);
   ModelByteContexts(m);
   x1 := 0; x2 := $FFFFFFFF; x := 0; rp := 0;
   for i := 0 to 3 do x := (x shl 8) or GetByte;
@@ -535,9 +581,10 @@ const
   PIPE_CHUNK = 1 shl PIPE_CHUNK_BITS;
   PIPE_HANDOVER = 4096;
 
-procedure CmPipeInit(var pipe: TCmPipe; len: SizeInt);
+procedure CmPipeInit(var pipe: TCmPipe; len: SizeInt; ver: Integer);
 begin
   pipe := Default(TCmPipe);
+  pipe.ver := ver;
   { up to 12 bits a bit (the coder's floor of 1/4096) and the flush }
   SetLength(pipe.chunks, (len * 12 + 64) shr PIPE_CHUNK_BITS + 2);
   pipe.ev := RTLEventCreate;
@@ -604,7 +651,7 @@ var
   end;
 
 begin
-  ModelInit(m, len);
+  ModelInit(m, len, pipe.ver);
   ModelByteContexts(m);
   cur := nil; next := PIPE_HANDOVER;
   x1 := 0; x2 := $FFFFFFFF;
@@ -656,7 +703,7 @@ var
 
 begin
   Result := False;
-  ModelInit(m, outLen);
+  ModelInit(m, outLen, pipe.ver);
   ModelByteContexts(m);
   rp := 0; avail := 0; fin := False;
   x1 := 0; x2 := $FFFFFFFF; x := 0;

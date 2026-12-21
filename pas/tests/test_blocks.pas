@@ -121,8 +121,8 @@ begin
   { damage: the payload is: varint 1 (one segment), kind 0, varint len (3 bytes
     for 2000000), model, varint data length (3 bytes), varint block
     size (3 bytes), then the blocks' lengths }
-  Check((p3[0] = 1) and (p3[1] = 0) and (p3[5] = 2), 'the payload starts as expected');
-  d := Copy(p3); d[5] := 3;
+  Check((p3[0] = 1) and (p3[1] = 0) and (p3[5] = $40 + 2), 'the payload starts as expected');
+  d := Copy(p3); d[5] := $40 + 3;
   Check(TryDecode(d, Length(a)) = nil, 'an unknown model refused');
   { block size below CM_BLOCK_MIN: 1 MiB is $80 $80 $40; $3F makes it smaller }
   d := Copy(p3); d[11] := $3F;

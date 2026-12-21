@@ -74,28 +74,34 @@ already coded.
 
 **`peacm`** codes the data one bit at a time with a binary arithmetic
 coder (32-bit, carryless, 12-bit probabilities). Each bit's probability
-comes from:
+comes from (version 2 of the model, what is written; version 1, of 0.0.1
+and 0.1.0, is still decoded):
 
 | input | context |
 |---|---|
 | order 0, order 1 | direct tables |
-| orders 2, 3, 4, 6 | hashed |
-| two sparse contexts | bytes 2-3 back; bytes 2 and 4 back |
+| orders 2, 3, 4, 8 | hashed (version 1: order 6, not 8) |
+| sparse contexts | bytes 2-3 back; byte 4 back (version 1: bytes 2-3, and 2 and 4) |
+| record contexts | four, by the position modulo 4 and the bytes one and two 4- or 8-byte fields back, and by the high bits of the last bytes (version 2) |
 | x86 1 | the part of the instruction, opcode, bytes left in the field, and ModRM for SIB, displacement and immediate bytes |
 | x86 2 | the part and opcode, with the two opcodes before |
 | x86 3 | the part, opcode and position in the instruction, with the byte before |
+| x86 4 | the two opcodes before, the part, the opcode and the byte before (version 2) |
 | match model | the longest earlier occurrence of the last 6 bytes, and the bit that followed it, by match length |
 
 The hashed contexts live in buckets of 16 counters with a checksum, one
 bucket per nibble, one 64-byte cache line each. Each counter is a 22-bit
 probability with a 10-bit count: it adapts fast while young, then at a
 limit set per input (the hashed ones fastest: executables change a lot
-from one part to the next). The tables have 2^16 to 2^22 counters each,
+from one part to the next). The tables have 2^16 to 2^21 counters each
+(version 1: up to 2^22),
 by the size of the data (both sides know it), so a small file needs
 little memory.
 
-A mixer (a single-layer network over the stretched probabilities, one
-weight set per partial byte and instruction part) combines them, and two
+Two mixers (single-layer networks over the stretched probabilities, one
+with a weight set per partial byte and instruction part, the other per
+instruction part and opcode; in version 1, per byte before and bit) are
+averaged, and two
 APM stages (on the partial byte, and on it with the byte before) refine
 the result. All of it is integer arithmetic, so a `.pea` is the same bytes
 on every platform, compiler and build; CI checks this on six platforms.

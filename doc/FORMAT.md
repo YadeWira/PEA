@@ -47,8 +47,8 @@ per segment:
     byte    flags: bit 0 = UPX filtered the stream (no E8/E9 over it)
     varint  packed length (the stream's bytes in the original), > 0
     varint  unpacked length, > 0
-byte    model: 1 = one stream, 2 = in blocks; + 128 when the data is
-        filtered
+byte    model: 1 = one stream, 2 = in blocks; + 64 when the model is its
+        version 2; + 128 when the data is filtered
 varint  data length: the sum of the segments' lengths (kind 0) and
         unpacked lengths (kind 1)
 if filtered (below):
@@ -60,6 +60,11 @@ model 2: varint  block size, 2^20 .. 2^30, below the data length
 the rest: the data, coded by the model (model 2: each block's stream,
           in order)
 ```
+
+**Model versions.** Without the 64 the streams are the model's version 1
+(0.0.1 and 0.1.0 wrote it); with it, version 2, which has more contexts
+([CODEC.md](CODEC.md)). A reader decodes both; the writer writes
+version 2.
 
 **Model 2** (since 0.1.0). The data, after E8/E9, is cut into blocks of
 the block size (the last one what is left), and each is coded by the

@@ -48,7 +48,7 @@ function CmBlockSize(len: SizeInt): SizeInt;
 
 { The CM stream of each block of src[first..first+len), block bytes each
   (the last one what is left). }
-function CmCompressBlocks(const src: TBytes; first, len, block: SizeInt): TBlockStreams;
+function CmCompressBlocks(const src: TBytes; first, len, block: SizeInt; ver: Integer): TBlockStreams;
 
 type
   ECmCheck = class(Exception);
@@ -57,10 +57,10 @@ type
   compared with the input, on a borrowed thread while it is coded when
   there is one, after it on this thread otherwise. Raises ECmCheck when
   it does not come back. }
-function CmCompressChecked(const src: TBytes; first, len: SizeInt): TBytes;
+function CmCompressChecked(const src: TBytes; first, len: SizeInt; ver: Integer): TBytes;
 
 { CmCompressBlocks, each block checked the same way. }
-function CmCompressBlocksChecked(const src: TBytes; first, len, block: SizeInt): TBlockStreams;
+function CmCompressBlocksChecked(const src: TBytes; first, len, block: SizeInt; ver: Integer): TBlockStreams;
 
 type
   TIndexProc = procedure(k: SizeInt) of object;
@@ -75,12 +75,13 @@ procedure ParallelFor(n: SizeInt; proc: TIndexProc);
   clen[k]) and gives block bytes (the last one what is left). As
   CmDecompress, a damaged stream gives other bytes, never a fault. }
 function CmDecompressBlocks(const c: TBytes; const pos, clen: array of SizeInt;
-  block, outLen: SizeInt): TBytes;
+  block, outLen: SizeInt; ver: Integer): TBytes;
 
 implementation
 
 type
   TBlockRun = class
+    ver: Integer;            { the model's version }
     decoding: Boolean;
     checked: Boolean;        { encoding: each block decoded back and compared }
     src: TBytes;            { encoding: the data; decoding: the streams }
@@ -112,10 +113,10 @@ begin
   m := len - p;
   if m > block then m := block;
   if not decoding then begin
-    if checked then streams[k] := CmCompressChecked(src, first + p, m)
-    else streams[k] := CmCompress(src, first + p, m);
+    if checked then streams[k] := CmCompressChecked(src, first + p, m, ver)
+    else streams[k] := CmCompress(src, first + p, m, ver);
   end else begin
-    d := CmDecompress(src, pos[k], clen[k], m);
+    d := CmDecompress(src, pos[k], clen[k], m, ver);
     Move(d[0], outp[p], m);
   end;
 end;
@@ -231,12 +232,12 @@ begin
   Result := True;
 end;
 
-function CmCompressChecked(const src: TBytes; first, len: SizeInt): TBytes;
+function CmCompressChecked(const src: TBytes; first, len: SizeInt; ver: Integer): TBytes;
 var pipe: TCmPipe; chk: TChecker; d: TBytes;
 begin
   chk := nil;
   if (len > 0) and Borrow then begin
-    CmPipeInit(pipe, len);
+    CmPipeInit(pipe, len, ver);
     try
       try
         chk := TChecker.Create(True);
@@ -266,17 +267,18 @@ begin
     if chk <> nil then Exit;
   end;
   { no thread to borrow: one after the other }
-  Result := CmCompress(src, first, len);
-  d := CmDecompress(Result, 0, Length(Result), len);
+  Result := CmCompress(src, first, len, ver);
+  d := CmDecompress(Result, 0, Length(Result), len, ver);
   if (len > 0) and not CompareMem(@d[0], @src[first], len) then
     raise ECmCheck.Create('the model''s stream does not decode back to its input');
 end;
 
-function CmCompressBlocksChecked(const src: TBytes; first, len, block: SizeInt): TBlockStreams;
+function CmCompressBlocksChecked(const src: TBytes; first, len, block: SizeInt; ver: Integer): TBlockStreams;
 var r: TBlockRun;
 begin
   r := TBlockRun.Create;
   try
+    r.ver := ver;
     r.decoding := False;
     r.checked := True;
     r.src := src; r.first := first; r.len := len; r.block := block;
@@ -290,11 +292,12 @@ begin
   end;
 end;
 
-function CmCompressBlocks(const src: TBytes; first, len, block: SizeInt): TBlockStreams;
+function CmCompressBlocks(const src: TBytes; first, len, block: SizeInt; ver: Integer): TBlockStreams;
 var r: TBlockRun;
 begin
   r := TBlockRun.Create;
   try
+    r.ver := ver;
     r.decoding := False;
     r.src := src; r.first := first; r.len := len; r.block := block;
     r.n := BlockCount(len, block);
@@ -308,11 +311,12 @@ begin
 end;
 
 function CmDecompressBlocks(const c: TBytes; const pos, clen: array of SizeInt;
-  block, outLen: SizeInt): TBytes;
+  block, outLen: SizeInt; ver: Integer): TBytes;
 var r: TBlockRun; k: SizeInt;
 begin
   r := TBlockRun.Create;
   try
+    r.ver := ver;
     r.decoding := True;
     r.src := c; r.first := 0; r.len := outLen; r.block := block;
     r.n := BlockCount(outLen, block);
