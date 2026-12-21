@@ -151,7 +151,8 @@ end;
 procedure FindElf(const a: TBytes; var list: TFilters);
 var
   is64: Boolean;
-  shoff, ent, num, strx, i, h, typ, off, size, nameAt, strOff: QWord;
+  shoff, ent, num, strx, h, typ, off, size, nameAt, strOff: QWord;
+  i: SizeInt;
 begin
   if (Length(a) < 64) or (a[5] <> 1) then Exit;            { little-endian }
   is64 := a[4] = 2;
@@ -167,8 +168,8 @@ begin
   h := shoff + strx * ent;
   if is64 then strOff := At(a, h + 24, 8) else strOff := At(a, h + 16, 4);
   if strOff >= QWord(Length(a)) then Exit;
-  for i := 0 to num - 1 do begin
-    h := shoff + i * ent;
+  for i := 0 to SizeInt(num) - 1 do begin
+    h := shoff + QWord(i) * ent;
     typ := At(a, h + 4, 4);
     if is64 then begin off := At(a, h + 24, 8); size := At(a, h + 32, 8); end
     else begin off := At(a, h + 16, 4); size := At(a, h + 20, 4); end;
@@ -193,7 +194,7 @@ begin
 end;
 
 procedure FindPe(const a: TBytes; var list: TFilters);
-var pe, num, opt, i, h, size, off: QWord;
+var pe, num, opt, h, size, off: QWord; i: SizeInt;
 begin
   if Length(a) < 64 then Exit;
   pe := At(a, 60, 4);
@@ -201,8 +202,8 @@ begin
   num := At(a, pe + 6, 2);
   opt := At(a, pe + 20, 2);
   if num = 0 then Exit;
-  for i := 0 to num - 1 do begin
-    h := pe + 24 + opt + 40 * i;
+  for i := 0 to SizeInt(num) - 1 do begin
+    h := pe + 24 + opt + 40 * QWord(i);
     if h + 40 > QWord(Length(a)) then Exit;
     size := At(a, h + 16, 4);
     off := At(a, h + 20, 4);
