@@ -10,3 +10,5 @@ handoff.md
 hash.txt
 # working notes in Spanish (the repo is in English)
 doc/PLAN.md
+# but the files of earlier releases that CI opens
+!tests/compat/*.pea
