@@ -29,11 +29,13 @@ for f in tests/samples/*; do
 done
 echo "every sample back"
 # the .pea files earlier releases wrote keep opening
-for p in tests/compat/*.pea; do
+for p in tests/compat/*.0.1.0.pea; do
   n=$(basename "$p"); n=${n%.0.1.0.pea}
   "$OUT/pea" x -q -f --no-sync "$p" -o "$D/x/old-$n"
   cmp -s "tests/samples/$n" "$D/x/old-$n" || { echo "FAIL: $p does not open as it did"; exit 1; }
 done
+"$OUT/pea" x -q -f --no-sync tests/compat/a64.elf.0.3.0.pea -o "$D/x/old-a64.elf"
+cmp -s tests/arch/a64.elf "$D/x/old-a64.elf" || { echo "FAIL: the 0.3.0 ARM64 file does not open as it did"; exit 1; }
 echo "earlier releases' files open"
 # the output is never the input itself, -f or not, by its name or a link
 I="$D/own"; rm -rf "$I"; mkdir -p "$I"
