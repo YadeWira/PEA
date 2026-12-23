@@ -52,8 +52,8 @@ comes back byte for byte, and nothing is written unless it verified.
 ## What it handles
 
 - **Executables and libraries**: Windows PE (`.exe`, `.dll`, `.sys`, ...),
-  ELF (Linux, BSD), Mach-O. The model follows x86 and x86-64 instructions
-  and turns call and jump targets absolute.
+  ELF (Linux, BSD), Mach-O. The model follows x86, x86-64 and (since 0.3.0)
+  ARM64 instructions, and turns the targets of calls absolute.
 - **UPX-packed files, NRV2B/2D/2E**, as UPX builds from source pack them
   (Linux distributions, GoReleaser and other CI): unpacked, modeled, and
   packed again byte for byte on extraction.
@@ -84,12 +84,14 @@ The command's manual is [doc/CLI.md](doc/CLI.md).
 
 Each set's files compressed one at a time, every output extracted and
 compared; the whole output against the input. One thread per file
-(details on the [benchmarks][wComp] page). PEA 0.2.0,
-December 2026.
+(details on the [benchmarks][wComp] page). PEA 0.3.0,
+December 2026 (the x86 sizes and the speeds measured with 0.2.0: 0.3.0
+writes the same bytes for x86).
 
 | set | files | size | zstd -19 | xz -9e | xz -9e, x86 filter | 7-Zip -mx9 | zpaq -m5 | PEA |
 |---|---|---|---|---|---|---|---|---|
 | Linux programs and libraries (ELF) | 40 | 59.2 MB | 26.74% | 24.56% | 23.14% | 22.44% | 21.15% | **18.61%** |
+| Linux ARM64 programs and libraries | 40 | 22.5 MB | 26.09% | 22.46% | 20.83% (ARM64 filter) | 21.16% | 20.21% | **17.25%** |
 | Windows programs, code (PE) | 76 | 97.5 MB | 56.38% | 55.07% | 54.38% | 55.03% | 51.84% | **51.36%** |
 | Windows programs, all (installers too) | 96 | 305.1 MB | 84.05% | 83.60% | 83.37% | 83.59% | **81.86%** | 81.95% |
 | UPX-packed programs from outside | 66 | 230.9 MB | 99.04% | 99.09% | 99.09% | 99.09% | 98.76% | **84.37%** |
@@ -103,7 +105,8 @@ Speed on the Linux set (one Xeon E5-2697A v4 thread):
 
 On Linux programs PEA is the smallest, 20% below xz with its x86 filter
 and 12% below zpaq -m5; on Windows code it is 6% below xz with its x86
-filter and 1% below zpaq -m5; on UPX-packed programs it is the only one
+filter and 1% below zpaq -m5; on Linux ARM64 programs it is 17% below xz
+with its ARM64 filter and 15% below zpaq -m5; on UPX-packed programs it is the only one
 that saves anything to speak of, because it undoes UPX first. Where most
 of the bytes are already compressed (installers), zpaq -m5 is 0.1 points
 smaller. A large file is coded in blocks on several threads, which costs
