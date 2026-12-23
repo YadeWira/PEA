@@ -35,6 +35,26 @@ for p in tests/compat/*.pea; do
   cmp -s "tests/samples/$n" "$D/x/old-$n" || { echo "FAIL: $p does not open as it did"; exit 1; }
 done
 echo "earlier releases' files open"
+# the output is never the input itself, -f or not, by its name or a link
+I="$D/own"; rm -rf "$I"; mkdir -p "$I"
+cp tests/samples/code.bin "$I/in"
+"$OUT/pea" a -q --no-sync "$I/in" -o "$I/in.pea"; cp "$I/in.pea" "$I/in.pea.was"
+refused() {
+  if "$OUT/pea" "$@" > "$I/log" 2>&1; then echo "FAIL: pea $* wrote over its input"; exit 1; fi
+  grep -q 'is the input itself' "$I/log" || { cat "$I/log"; echo "FAIL: pea $*"; exit 1; }
+  cmp -s tests/samples/code.bin "$I/in" && cmp -s "$I/in.pea.was" "$I/in.pea" || { echo "FAIL: pea $* changed its input"; exit 1; }
+}
+refused a -f -q "$I/in" -o "$I/in"
+refused a -q "$I/in" -o "$I/./in"
+refused x -f -q "$I/in.pea" -o "$I/in.pea"
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) ;;
+  *) ln "$I/in" "$I/hard"; ln -s in "$I/soft"
+     refused a -f -q "$I/in" -o "$I/hard"
+     refused a -f -q "$I/in" -o "$I/soft"
+     refused a -f -q "$I/soft" -o "$I/in" ;;
+esac
+echo "the input is never the output"
 # the model in blocks: its payload goes into hash.txt with the samples'
 "$T/test_blocks" "$D/blocks.payload" | tail -1
 # the runnable mode (pea exe): on Linux x86-64, pack a real program (the

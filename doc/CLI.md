@@ -51,7 +51,7 @@ kernel. Other platforms are not packed yet.
 |---|---|
 | `-o PATH` | output name with one input; a directory if it exists or ends in `/` |
 | `--output-dir=DIR` | output directory |
-| `-f`, `--force` | replace an existing output, only with something that verified |
+| `-f`, `--force` | replace an existing output, only with something that verified; never the input itself (also under another name: a link), which is refused |
 | `-th N`, `--threads=N` | threads; by default the processors, up to 8. They work on several files at once, and a file whose data for the model is above 8 MiB is coded in blocks of 8 MiB on the threads no other file is using. The `.pea` is the same with any N. Each file's lines come out in the order of the inputs |
 | `--max-output=SIZE` | `x`, `t`: refuse a declared original above SIZE (`256M` by default, `K`/`M`/`G`, `0` = no limit), before decoding |
 | `--keep-corrupt` | `x`: an output that does not verify stays as `NAME.corrupt` |

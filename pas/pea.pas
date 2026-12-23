@@ -519,6 +519,36 @@ begin
   Result.Sorted := True;
 end;
 
+{ b names the file a does, by another route: a link (Unix), or a hard
+  link, a junction or a short 8.3 name (Windows) }
+function SameFileAs(const a, b: string): Boolean;
+{$ifdef UNIX}
+var sa, sb: Stat;
+begin
+  sa := Default(Stat); sb := Default(Stat);
+  Result := (fpStat(a, sa) = 0) and (fpStat(b, sb) = 0) and
+            (sa.st_dev = sb.st_dev) and (sa.st_ino = sb.st_ino);
+end;
+{$else}
+  function Ident(const p: string; out fi: TByHandleFileInformation): Boolean;
+  var h: THandle;
+  begin
+    fi := Default(TByHandleFileInformation);
+    h := CreateFileW(PWideChar(UTF8Decode(p)), 0,
+      FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE, nil, OPEN_EXISTING,
+      FILE_FLAG_BACKUP_SEMANTICS, 0);
+    if h = INVALID_HANDLE_VALUE then Exit(False);
+    Result := GetFileInformationByHandle(h, fi);
+    CloseHandle(h);
+  end;
+var fa, fb: TByHandleFileInformation;
+begin
+  Result := Ident(a, fa) and Ident(b, fb) and
+    (fa.dwVolumeSerialNumber = fb.dwVolumeSerialNumber) and
+    (fa.nFileIndexHigh = fb.nFileIndexHigh) and (fa.nFileIndexLow = fb.nFileIndexLow);
+end;
+{$endif}
+
 { Takes path as the output of the current job. Without this, with -f two
   inputs with the same output (the same name from two
   folders with --output-dir) both said they were written, and only the last
@@ -529,6 +559,11 @@ var key: string; i, j, k: Integer;
 begin
   key := PathKey(path); k := CurJob^.index;
   Result := False;
+  { never over the job's own input, -f or not }
+  if (k <= High(jobs)) and ((key = PathKey(jobs[k].name)) or SameFileAs(path, jobs[k].name)) then begin
+    Fail(path + ': is the input itself');
+    Exit;
+  end;
   EnterCriticalSection(claimLock);
   try
     if outKeys.Find(key, i) then begin
