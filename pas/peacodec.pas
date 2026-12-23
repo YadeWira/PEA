@@ -84,6 +84,8 @@ const
   MODEL_FILTERED = $80;
   { added for the model's version 2 (peacm); without it, version 1 }
   MODEL_V2 = $40;
+  { added with MODEL_V2: peacm's ARM64 contexts, and no E8/E9 }
+  MODEL_ARM64 = $20;
 
 type
   TByteBuf = record
@@ -207,7 +209,8 @@ var
   nseg, i: SizeInt;
   pos: SizeInt;
   found, filters: TFilters;
-  modelByte: Integer;
+  modelByte, ver, i2: Integer;
+  arm: Boolean;
 
   { the filters found in the original, moved to where their bytes are in
     the data: those that lie whole in one stretch of bytes for the model }
@@ -324,6 +327,13 @@ begin
   MapFilters;
   if data.n > CmBlockTarget then modelByte := MODEL_CM_BLOCKS else modelByte := MODEL_CM;
   if filters <> nil then modelByte := modelByte or MODEL_FILTERED;
+  { ARM64 code and nothing else, with its sections found: the ARM64 model }
+  arm := False;
+  if Arm64Only(a) then
+    for i2 := 0 to High(filters) do
+      if filters[i2].W = FILTER_ARM64 then arm := True;
+  if arm then begin ver := CM_V2A64; modelByte := modelByte or MODEL_ARM64; end
+  else ver := CM_V2;
   b.Put(modelByte or MODEL_V2);
   b.PutVar(data.n);
   if filters <> nil then PutFilters;
@@ -332,17 +342,19 @@ begin
     if segs[i].Kind = SEG_STORE then b.PutBytes(a, segs[i].Pos, segs[i].Len);
   if data.n > 0 then begin
     for i := 0 to High(filters) do FilterForward(data.d, filters[i]);
-    E8E9Runs(data.d, nodes, True);
+    if not arm then E8E9Runs(data.d, nodes, True);
     if data.n > CmBlockTarget then begin
       bsz := CmBlockSize(data.n);
-      if checked then blocks := CmCompressBlocksChecked(data.d, 0, data.n, bsz, CM_V2)
-      else blocks := CmCompressBlocks(data.d, 0, data.n, bsz, CM_V2);
+      { whole instructions in every block, for the ARM64 contexts }
+      if arm then bsz := (bsz + 3) and not SizeInt(3);
+      if checked then blocks := CmCompressBlocksChecked(data.d, 0, data.n, bsz, ver)
+      else blocks := CmCompressBlocks(data.d, 0, data.n, bsz, ver);
       b.PutVar(bsz);
       for i := 0 to High(blocks) do b.PutVar(Length(blocks[i]));
       for i := 0 to High(blocks) do b.PutBytes(blocks[i], 0, Length(blocks[i]));
     end else begin
-      if checked then cm := CmCompressChecked(data.d, 0, data.n, CM_V2)
-      else cm := CmCompress(data.d, 0, data.n, CM_V2);
+      if checked then cm := CmCompressChecked(data.d, 0, data.n, ver)
+      else cm := CmCompress(data.d, 0, data.n, ver);
       b.PutBytes(cm, 0, Length(cm));
     end;
   end;
@@ -404,7 +416,7 @@ var
   dp, sp: SizeInt;
   nodes: TRuns;
   model: Integer;
-  filtered: Boolean;
+  filtered, arm: Boolean;
   ver: Integer;
   filters: TFilters;
   fend: QWord;
@@ -470,7 +482,12 @@ begin
   model := Get;
   filtered := (model and MODEL_FILTERED) <> 0;
   if (model and MODEL_V2) <> 0 then ver := CM_V2 else ver := CM_V1;
-  model := model and not (MODEL_FILTERED or MODEL_V2);
+  arm := (model and MODEL_ARM64) <> 0;
+  if arm then begin
+    if ver <> CM_V2 then raise ECodec.Create('damaged: an unknown model');
+    ver := CM_V2A64;
+  end;
+  model := model and not (MODEL_FILTERED or MODEL_V2 or MODEL_ARM64);
   if (model <> MODEL_CM) and (model <> MODEL_CM_BLOCKS) then raise ECodec.Create('damaged: an unknown model');
   dlen := GetVar;
   dsum := 0;
@@ -542,7 +559,7 @@ begin
       AddRun(nodes, dp, segs[i].ULen, (segs[i].Flags and FLAG_NO_E8) = 0);
       Inc(dp, segs[i].ULen);
     end;
-  E8E9Runs(data, nodes, False);
+  if not arm then E8E9Runs(data, nodes, False);
   for i := 0 to High(filters) do FilterBackward(data, filters[i]);
   Result := nil;
   SetLength(Result, total);

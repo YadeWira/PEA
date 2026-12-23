@@ -11,8 +11,13 @@
   whole number or record stay. Backward undoes it. The decoder needs only
   the list: it reads no executable.
 
-  The writer finds the regions in the original's ELF or PE headers; a file
-  whose headers make no sense gets no filter.
+  W = 3 (S = R = 0) is another kind, ARM64 code: in every 4-byte instruction
+  of the region, the targets of BL and the pages of ADRP become absolute
+  (numbered from the start of the data), and the bytes are written from the
+  highest to the lowest, so that the model meets the opcode first.
+
+  The writer finds the regions in the original's ELF, PE or Mach-O headers;
+  a file whose headers make no sense gets no filter.
 
   SPDX-License-Identifier: MIT }
 unit peafilter;
@@ -30,9 +35,16 @@ type
   end;
   TFilters = array of TFilter;
 
-{ The filters for the tables of a, by its headers: in a's own offsets,
-  sorted and not overlapping. }
+const
+  FILTER_ARM64 = 3;       { W of an ARM64 code region }
+
+{ The filters for the tables (and ARM64 code) of a, by its headers: in a's
+  own offsets, sorted and not overlapping. }
 function FindFilters(const a: TBytes): TFilters;
+
+{ Whether a's headers say it holds ARM64 code and no other: ELF, PE, Mach-O
+  (thin, or universal with only ARM64 inside). }
+function Arm64Only(const a: TBytes): Boolean;
 
 { Whether w, s, r are a filter the format allows. }
 function FilterValid(w, s, r: Integer): Boolean;
@@ -46,9 +58,14 @@ implementation
 const
   MIN_REGION = 64;        { below it a filter costs more than it gives }
   MAX_SECTIONS = 65535;
+  EM_AARCH64 = 183;            { ELF e_machine }
+  PE_ARM64 = $AA64;            { PE Machine }
+  MACHO_64 = $FEEDFACF;
+  CPU_ARM64 = $0100000C;       { Mach-O cputype }
 
 function FilterValid(w, s, r: Integer): Boolean;
 begin
+  if w = FILTER_ARM64 then Exit((s = 0) and (r = 0));
   if not ((w = 0) or (w = 1) or (w = 2) or (w = 4) or (w = 8)) then Exit(False);
   if (w = 0) and (s <> 0) then Exit(False);
   if (w > 0) and ((s < 1) or (s > 255)) then Exit(False);
@@ -106,14 +123,48 @@ begin
       for i := 0 to n - 1 do d[first + i * r + k] := t[SizeInt(k) * n + i];
 end;
 
+{$push}{$Q-}{$R-}
+{ the ARM64 code of d[first..first+len): see the header. Both branch tests
+  are on bits the change leaves alone, so it undoes itself }
+procedure Arm64(var d: TBytes; first, len: SizeInt; there: Boolean);
+var p: SizeInt; w, imm, at_: LongWord;
+begin
+  p := first;
+  while p + 4 <= first + len do begin
+    if there then
+      w := LongWord(d[p]) or (LongWord(d[p + 1]) shl 8) or (LongWord(d[p + 2]) shl 16) or (LongWord(d[p + 3]) shl 24)
+    else
+      w := LongWord(d[p + 3]) or (LongWord(d[p + 2]) shl 8) or (LongWord(d[p + 1]) shl 16) or (LongWord(d[p]) shl 24);
+    if (w and $FC000000) = $94000000 then begin                 { BL: imm26, in words }
+      at_ := LongWord(QWord(p) shr 2);
+      if there then w := $94000000 or ((w + at_) and $03FFFFFF)
+      else w := $94000000 or ((w - at_) and $03FFFFFF);
+    end else if (w and $9F000000) = $90000000 then begin        { ADRP: imm21, in 4 KiB pages }
+      at_ := LongWord(QWord(p) shr 12);
+      imm := (((w shr 5) and $7FFFF) shl 2) or ((w shr 29) and 3);
+      if there then imm := (imm + at_) and $1FFFFF else imm := (imm - at_) and $1FFFFF;
+      w := (w and $9F00001F) or ((imm and 3) shl 29) or ((imm shr 2) shl 5);
+    end;
+    if there then begin
+      d[p] := Byte(w shr 24); d[p + 1] := Byte(w shr 16); d[p + 2] := Byte(w shr 8); d[p + 3] := Byte(w);
+    end else begin
+      d[p] := Byte(w); d[p + 1] := Byte(w shr 8); d[p + 2] := Byte(w shr 16); d[p + 3] := Byte(w shr 24);
+    end;
+    Inc(p, 4);
+  end;
+end;
+{$pop}
+
 procedure FilterForward(var d: TBytes; const f: TFilter);
 begin
+  if f.W = FILTER_ARM64 then begin Arm64(d, f.First, f.Len, True); Exit; end;
   if f.W > 0 then Delta(d, f.First, f.Len, f.W, f.S, True);
   if f.R > 0 then Columns(d, f.First, f.Len, f.R, True);
 end;
 
 procedure FilterBackward(var d: TBytes; const f: TFilter);
 begin
+  if f.W = FILTER_ARM64 then begin Arm64(d, f.First, f.Len, False); Exit; end;
   if f.R > 0 then Columns(d, f.First, f.Len, f.R, False);
   if f.W > 0 then Delta(d, f.First, f.Len, f.W, f.S, False);
 end;
@@ -174,6 +225,9 @@ begin
     if is64 then begin off := At(a, h + 24, 8); size := At(a, h + 32, 8); end
     else begin off := At(a, h + 16, 4); size := At(a, h + 20, 4); end;
     nameAt := strOff + At(a, h, 4);
+    { ARM64 code: SHT_PROGBITS with SHF_EXECINSTR }
+    if is64 and (typ = 1) and (At(a, 18, 2) = EM_AARCH64) and (At(a, h + 8, 8) and 4 <> 0) then
+      Add(list, a, off, size, FILTER_ARM64, 0, 0);
     case typ of
       4:  { SHT_RELA: offset and addend each against the record before }
         if is64 then Add(list, a, off, size, 4, 6, 24) else Add(list, a, off, size, 4, 3, 12);
@@ -194,12 +248,13 @@ begin
 end;
 
 procedure FindPe(const a: TBytes; var list: TFilters);
-var pe, num, opt, h, size, off: QWord; i: SizeInt;
+var pe, num, opt, h, size, off: QWord; i: SizeInt; arm: Boolean;
 begin
   if Length(a) < 64 then Exit;
   pe := At(a, 60, 4);
   if At(a, pe, 4) <> $4550 then Exit;                     { "PE\0\0" }
   num := At(a, pe + 6, 2);
+  arm := At(a, pe + 4, 2) = PE_ARM64;
   opt := At(a, pe + 20, 2);
   if num = 0 then Exit;
   for i := 0 to SizeInt(num) - 1 do begin
@@ -207,9 +262,77 @@ begin
     if h + 40 > QWord(Length(a)) then Exit;
     size := At(a, h + 16, 4);
     off := At(a, h + 20, 4);
+    { ARM64 code: IMAGE_SCN_MEM_EXECUTE }
+    if arm and (At(a, h + 36, 4) and $20000000 <> 0) then Add(list, a, off, size, FILTER_ARM64, 0, 0);
     { ".reloc": blocks of 2-byte offsets that grow }
     if (At(a, h, 4) = $6C65722E) and (At(a, h + 4, 4) = $636F) then
       Add(list, a, off, size, 2, 1, 0);
+  end;
+end;
+
+{ the sections of the ARM64 Mach-O at base that hold instructions }
+procedure FindMacho(const a: TBytes; base: QWord; var list: TFilters);
+var ncmds, p, cmd, size, ns, h, i, j: QWord;
+begin
+  if (At(a, base, 4) <> MACHO_64) or (At(a, base + 4, 4) <> CPU_ARM64) then Exit;
+  ncmds := At(a, base + 16, 4);
+  if ncmds > MAX_SECTIONS then Exit;
+  p := base + 32;
+  i := 0;
+  while i < ncmds do begin
+    cmd := At(a, p, 4); size := At(a, p + 4, 4);
+    if (size < 8) or (p + size > QWord(Length(a))) then Exit;
+    if (cmd = $19) and (size >= 72) then begin            { LC_SEGMENT_64 }
+      ns := At(a, p + 64, 4);
+      if ns > (size - 72) div 80 then Exit;
+      j := 0;
+      while j < ns do begin
+        h := p + 72 + 80 * j;
+        { S_ATTR_PURE_INSTRUCTIONS or S_ATTR_SOME_INSTRUCTIONS }
+        if At(a, h + 64, 4) and $80000400 <> 0 then
+          Add(list, a, base + At(a, h + 48, 4), At(a, h + 40, 8), FILTER_ARM64, 0, 0);
+        Inc(j);
+      end;
+    end;
+    Inc(p, size);
+    Inc(i);
+  end;
+end;
+
+{ a 4-byte big-endian number }
+function AtBE(const a: TBytes; p: QWord): QWord;
+begin
+  Result := SwapEndian(LongWord(At(a, p, 4)));
+end;
+
+{ a universal Mach-O: its slices, up to 32 (a Java class file starts the
+  same way, with a version there) }
+function FatSlices(const a: TBytes): Integer;
+var n: QWord;
+begin
+  Result := 0;
+  if (Length(a) < 8) or (AtBE(a, 0) <> $CAFEBABE) then Exit;
+  n := AtBE(a, 4);
+  if (n >= 1) and (n <= 32) then Result := n;
+end;
+
+function Arm64Only(const a: TBytes): Boolean;
+var i, n: Integer; pe: QWord;
+begin
+  Result := False;
+  if Length(a) < 64 then Exit;
+  if (a[0] = $7F) and (a[1] = Ord('E')) and (a[2] = Ord('L')) and (a[3] = Ord('F')) then
+    Result := (a[4] = 2) and (a[5] = 1) and (At(a, 18, 2) = EM_AARCH64)
+  else if (a[0] = Ord('M')) and (a[1] = Ord('Z')) then begin
+    pe := At(a, 60, 4);
+    Result := (At(a, pe, 4) = $4550) and (At(a, pe + 4, 2) = PE_ARM64);
+  end else if At(a, 0, 4) = MACHO_64 then
+    Result := At(a, 4, 4) = CPU_ARM64
+  else begin
+    n := FatSlices(a);
+    Result := n > 0;
+    for i := 0 to n - 1 do
+      if AtBE(a, 8 + 20 * i) <> CPU_ARM64 then Result := False;
   end;
 end;
 
@@ -220,7 +343,12 @@ begin
   if (Length(a) >= 4) and (a[0] = $7F) and (a[1] = Ord('E')) and (a[2] = Ord('L')) and (a[3] = Ord('F')) then
     FindElf(a, Result)
   else if (Length(a) >= 2) and (a[0] = Ord('M')) and (a[1] = Ord('Z')) then
-    FindPe(a, Result);
+    FindPe(a, Result)
+  else if At(a, 0, 4) = MACHO_64 then
+    FindMacho(a, 0, Result)
+  else
+    for i := 0 to FatSlices(a) - 1 do
+      FindMacho(a, AtBE(a, 8 + 20 * i + 8), Result);
   { by offset; one that starts inside the one before is dropped }
   for i := 1 to High(Result) do begin
     t := Result[i];

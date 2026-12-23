@@ -37,6 +37,9 @@ const
     nothing about its version: the payload's model byte does. }
   CM_V1 = 1;
   CM_V2 = 2;
+  { version 2 for ARM64 code as peafilter writes it (opcode byte first):
+    contexts by the 4-byte instruction in place of the x86 ones }
+  CM_V2A64 = 3;
 
 function CmCompress(const src: TBytes; first, len: SizeInt; ver: Integer): TBytes;
 
@@ -198,6 +201,9 @@ type
     idx: array[0..NHASH_MAX + 1] of PCounter;  { the counters used for this bit }
     { x86 context }
     x86: TX86;
+    { ARM64 (CM_V2A64): the instruction so far and the one before, the
+      first byte at the high end }
+    armCur, armW1: LongWord;
     { match model }
     mmTab: array of LongWord;
     mmPtr: SizeInt;
@@ -275,8 +281,9 @@ end;
 
 { at a byte boundary: the context hashes for the next byte }
 procedure ModelByteContexts(var m: TModel);
-var k, kx: LongWord; at4: LongWord; i: Integer;
+var k, kx: LongWord; at4: LongWord; i: Integer; w2: LongWord;
 begin
+  w2 := 0;
   m.hh[0] := Hash(1, m.c4 and $FFFF);
   m.hh[1] := Hash(2, m.c4 and $FFFFFF);
   m.hh[2] := Hash(3, m.c4);
@@ -294,6 +301,20 @@ begin
     m.hh[8] := Hash(LongWord(Kind) or (LongWord(Op and $3FF) shl 4) or (LongWord(Pos) shl 14) or $40000000,
                     m.c4 and $FF);
   end;
+  if m.ver = CM_V2A64 then begin
+    at4 := LongWord(m.pos and 3);
+    { k: this instruction so far; kx, w2: the two before }
+    case at4 of
+      0: begin k := 0; kx := m.c4; w2 := m.c8; end;
+      1: begin k := m.c4 shl 24; kx := (m.c4 shr 8) or (m.c8 shl 24); w2 := m.c8 shr 8; end;
+      2: begin k := m.c4 shl 16; kx := (m.c4 shr 16) or (m.c8 shl 16); w2 := m.c8 shr 16; end;
+    else begin k := m.c4 shl 8; kx := (m.c4 shr 24) or (m.c8 shl 8); w2 := m.c8 shr 24; end;
+    end;
+    m.armCur := k; m.armW1 := kx;
+    m.hh[6] := Hash(Hash(51, k), at4);
+    m.hh[7] := Hash(Hash(52, k), (kx and $FFE00000) or at4);
+    m.hh[8] := Hash(Hash(53, kx), at4);
+  end;
   if m.ver = CM_V1 then Exit;
   { version 2: order 6 and the second sparse context make way for the
     ones below }
@@ -308,9 +329,14 @@ begin
   m.hh[9] := Hash(34, (at4 shl 24) or (m.c4 and $FF000000) or (m.c8 and $FF0000));
   m.hh[10] := Hash(Hash(31, m.c4), m.c8);       { order 8 }
   m.hh[11] := Hash(43, m.c4 and $F0F0F0F0);
-  kx := LongWord(m.x86.PrevOp and $3FF) or (LongWord(m.x86.PrevOp2 and $3FF) shl 10);
-  i := m.x86.Op and $3FF;
-  m.hh[12] := Hash(Hash(38, kx), LongWord(m.x86.Kind) or (LongWord(i) shl 4) or ((m.c4 and $FF) shl 16));
+  if m.ver = CM_V2A64 then
+    { the opcodes of the two instructions before }
+    m.hh[12] := Hash(Hash(54, (kx and $FFE00000) or ((w2 and $FFE00000) shr 11)), k xor at4)
+  else begin
+    kx := LongWord(m.x86.PrevOp and $3FF) or (LongWord(m.x86.PrevOp2 and $3FF) shl 10);
+    i := m.x86.Op and $3FF;
+    m.hh[12] := Hash(Hash(38, kx), LongWord(m.x86.Kind) or (LongWord(i) shl 4) or ((m.c4 and $FF) shl 16));
+  end;
   m.hh[13] := Hash(42, m.c4 and $FF000000);     { the fourth byte back }
 end;
 
@@ -375,9 +401,13 @@ begin
   { in version 1 the input between the match's and the bias stays 0 }
   m.x[m.nin - 1] := 256;   { bias }
   { mix }
-  m.wSet := m.x86.Kind * 256 + Integer(c0);
+  if m.ver = CM_V2A64 then m.wSet := Integer(m.pos and 3) * 256 + Integer(c0)
+  else m.wSet := m.x86.Kind * 256 + Integer(c0);
   if m.ver = CM_V1 then m.wSet2 := Integer((m.c4 and $FF) shl 3) or m.bitPos
-  else m.wSet2 := m.x86.Kind * 1024 + (m.x86.Op and $3FF);
+  else if m.ver = CM_V2A64 then begin
+    if m.pos and 3 = 0 then m.wSet2 := Integer(m.armW1 shr 22)
+    else m.wSet2 := Integer(m.pos and 3) * 1024 + Integer(m.armCur shr 22);
+  end else m.wSet2 := m.x86.Kind * 1024 + (m.x86.Op and $3FF);
   pw := @m.w[m.wSet * m.nin];
   pw2 := @m.w2[m.wSet2 * m.nin];
   dot := 0; dot2 := 0;

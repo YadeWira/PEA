@@ -72,6 +72,16 @@ before. On data it parses nonsense, and the mixer learns to weigh it less
 there. It needs only be the same on both sides, as it reads only bytes
 already coded.
 
+**ARM64** instructions are 4 bytes with the opcode in the last one, so the
+model would predict the operands before knowing the instruction. The
+ARM64 code filter (`peafilter`) writes each instruction from the highest
+byte down, and makes the targets of BL and the pages of ADRP absolute, so
+that calls to one function and uses of one address look alike. The model
+then has a variant for it: contexts by the instruction so far, the one
+before and the opcodes of the two before, in place of the x86 ones, and
+mixer weights chosen by the byte's place in the instruction. On 40 Linux
+ARM64 programs it saves 18% over version 2 without it.
+
 **`peacm`** codes the data one bit at a time with a binary arithmetic
 coder (32-bit, carryless, 12-bit probabilities). Each bit's probability
 comes from (version 2 of the model, what is written; version 1, of 0.0.1

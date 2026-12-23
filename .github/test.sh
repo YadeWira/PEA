@@ -55,6 +55,12 @@ case "$(uname -s)" in
      refused a -f -q "$I/soft" -o "$I/in" ;;
 esac
 echo "the input is never the output"
+# ARM64 (tests/arch/a64.c): its own model and code filter; the .pea goes
+# into $D, so every platform must write the same bytes
+"$OUT/pea" a -q --no-sync tests/arch/a64.elf -o "$D/a64.elf.pea"
+"$OUT/pea" x -q --no-sync "$D/a64.elf.pea" -o "$D/x/a64.elf"
+cmp -s tests/arch/a64.elf "$D/x/a64.elf" || { echo "FAIL: the ARM64 program does not come back"; exit 1; }
+echo "an ARM64 program comes back"
 # the model in blocks: its payload goes into hash.txt with the samples'
 "$T/test_blocks" "$D/blocks.payload" | tail -1
 # the runnable mode (pea exe): on Linux x86-64, pack a real program (the

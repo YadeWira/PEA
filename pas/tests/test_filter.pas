@@ -41,7 +41,27 @@ begin
     FilterBackward(b, f);
     Check(CompareMem(@a[0], @b[0], n), 'round trip w=' + IntToStr(f.W) + ' s=' + IntToStr(f.S) + ' r=' + IntToStr(f.R));
   end;
-  Check(not FilterValid(3, 1, 0), 'width 3');
+  Check(not FilterValid(3, 1, 0), 'ARM64 code with a stride');
+  Check(FilterValid(FILTER_ARM64, 0, 0), 'ARM64 code');
+  { ARM64 code: any bytes come back, BL and ADRP among them, at any place }
+  for t := 1 to 3000 do begin
+    n := 1 + Rnd(700);
+    a := nil; SetLength(a, n);
+    for i := 0 to n - 1 do a[i] := Rnd(256);
+    i := 3;
+    while i < n do begin
+      if Rnd(3) = 0 then a[i] := $94 + Rnd(4);
+      if Rnd(3) = 0 then a[i] := $90 + 32 * Rnd(4) - 0;
+      Inc(i, 4);
+    end;
+    f.First := Rnd(n);
+    f.Len := Rnd(n - f.First + 1);
+    f.W := FILTER_ARM64; f.S := 0; f.R := 0;
+    b := Copy(a);
+    FilterForward(b, f);
+    FilterBackward(b, f);
+    Check(CompareMem(@a[0], @b[0], n), 'ARM64 round trip');
+  end;
   Check(not FilterValid(4, 0, 0), 'stride 0');
   Check(not FilterValid(0, 1, 8), 'stride without width');
   Check(not FilterValid(4, 1, 1), 'record 1');

@@ -48,7 +48,8 @@ per segment:
     varint  packed length (the stream's bytes in the original), > 0
     varint  unpacked length, > 0
 byte    model: 1 = one stream, 2 = in blocks; + 64 when the model is its
-        version 2; + 128 when the data is filtered
+        version 2; + 32 (only with the 64) when it is version 2's
+        ARM64 variant; + 128 when the data is filtered
 varint  data length: the sum of the segments' lengths (kind 0) and
         unpacked lengths (kind 1)
 if filtered (below):
@@ -64,7 +65,10 @@ the rest: the data, coded by the model (model 2: each block's stream,
 **Model versions.** Without the 64 the streams are the model's version 1
 (0.0.1 and 0.1.0 wrote it); with it, version 2, which has more contexts
 ([CODEC.md](CODEC.md)). A reader decodes both; the writer writes
-version 2.
+version 2. With the 32 (since 0.3.0) it is the ARM64 variant of version 2:
+the writer uses it, and no E8/E9, for a file whose headers say it holds
+ARM64 code only and whose code sections it found. With the blocks of model
+2, its block size is a multiple of 4.
 
 **Model 2** (since 0.1.0). The data, after E8/E9, is cut into blocks of
 the block size (the last one what is left), and each is coded by the
@@ -86,7 +90,7 @@ segment's bytes, a kind 1 segment's unpacked bytes (kind 2 segments are
 not part of it). Before coding, E8/E9 (below) goes over
 each run of consecutive segments whose flag bit 0 is clear (kind 0
 segments count as clear), with positions counted from the start of the
-run. The filters, when there are any, go over the data before E8/E9. The
+run. With the model byte's 32 there is no E8/E9. The filters, when there are any, go over the data before E8/E9. The
 model codes the result ([CODEC.md](CODEC.md)).
 
 **Filters** (after 0.1.0) turn the tables of an executable into small,
@@ -98,12 +102,20 @@ region, from the last to the S-th, has the number S before it subtracted,
 modulo 2^(8W); W = 0 has S = 0. Then, if R is not 0 (2..255), the region's
 whole R-byte records are written by columns: every record's byte 0, then
 every record's byte 1, and so on. Bytes past the last whole number or
-record stay. A reader undoes E8/E9 first, then each filter (columns to
+record stay. W = 3 (S = R = 0; since 0.3.0) is ARM64 code: the region is
+taken as little-endian 4-byte instructions from its start (bytes past the
+last whole one stay). Forward, with `p` the instruction's offset in the
+data: in a BL (top 6 bits 100101) the 26-bit target becomes the target
+plus `p / 4`, modulo 2^26; in an ADRP (`w and 9F000000 = 90000000`) the
+21-bit page number (bits 29-30 low, bits 5-23 high) becomes itself plus
+`p / 4096`, modulo 2^21; then every instruction, changed or not, is
+written from its highest byte to its lowest. A reader undoes E8/E9 first, then each filter (columns to
 records, then the sums from the start). It reads no executable: the list
 says everything. The writer takes the regions from the original's ELF
 section headers (relocations, symbol tables, `.eh_frame_hdr`, `.got`,
-`.got.plt`, `.init_array`) or PE's `.reloc`, when they lie in bytes of a
-kind 0 segment (`pas/peafilter.pas`).
+`.got.plt`, `.init_array`) or PE's `.reloc`, and ARM64 code from the
+executable sections of an ARM64 ELF, PE or Mach-O (universal ones too),
+when they lie in bytes of a kind 0 segment (`pas/peafilter.pas`).
 
 **Rebuilding a UPX stream.** The packed bytes of a kind 1 segment are:
 
