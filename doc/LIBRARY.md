@@ -204,7 +204,7 @@ now. PEA's model is early work (0.0.x).
 A stream a newer PEA wrote comes out of the plugin as "Unsupported Method"
 for the block's files, and damaged data as "Data Error". **The archive
 needs the plugin to be extracted**, in every 7-Zip that opens it. It works
-with 7-Zip on Windows and with 7-Zip 23 or later on Linux and macOS; p7zip
+with 7-Zip on Windows and with 7-Zip 23 or later on Linux (macOS: in theory, not tested); p7zip
 (the old port, `7z` 16.02) builds its interfaces differently and does not
 load it. When 7-Zip says nothing about threads (extracting), the plugin
 uses the processors, up to 8 (2 in a 32-bit build: a file's model takes up
@@ -234,7 +234,7 @@ methods, which is a table of function pointers at the start of the object,
 so `pea7z.c` builds them in plain C (`__stdcall` on 32-bit Windows). The
 library exports `GetNumberOfMethods`, `GetMethodProperty`,
 `CreateDecoder`, `CreateEncoder`, `CreateObject` and `GetModuleProp`.
-CI builds the library on all six platforms, runs `test_lib`, and on Linux
+CI builds the library on Linux and Windows (five platforms), runs `test_lib`, and on Linux
 x64 (and Windows x64, with the 7-Zip installed there) writes an archive of
 the samples and an executable through a real 7-Zip and extracts it.
 

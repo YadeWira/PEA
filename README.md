@@ -68,9 +68,10 @@ what it found ([details][wHandles]).
 ## Install
 
 From the [latest release][relLink]: Linux (x86-64, x86, arm64; glibc 2.34
-or later), macOS (Apple silicon) or Windows (x64, and x86 on XP and later,
-checked in VMs); a `.pea` made on one opens on any other ([installing][wInstall],
-[platforms][wPlat]). To build it yourself, see [Building](#building).
+or later) or Windows (x64, and x86 on XP and later, checked in VMs); a `.pea`
+made on one opens on any other ([installing][wInstall], [platforms][wPlat]).
+macOS (Apple silicon) support is theoretical: not tested on a Mac, and a
+release may come without its files. To build it yourself, see [Building](#building).
 
 ```sh
 pea a -o packed/ bin/*          # compress many

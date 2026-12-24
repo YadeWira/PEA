@@ -114,7 +114,7 @@ instruction part and opcode; in version 1, per byte before and bit) are
 averaged, and two
 APM stages (on the partial byte, and on it with the byte before) refine
 the result. All of it is integer arithmetic, so a `.pea` is the same bytes
-on every platform, compiler and build; CI checks this on six platforms.
+on every platform, compiler and build; CI checks this on five platforms.
 
 ## 4. Verify, then write
 
