@@ -48,13 +48,13 @@ per segment:
     byte    flags: bit 0 = UPX filtered the stream (no E8/E9 over it)
     varint  packed length (the stream's bytes in the original), > 0
     varint  unpacked length, > 0
-  kind 3 (after 0.3.0):
+  kind 3 (since 0.4.0):
     byte    flags: bit 0 = no E8/E9 over it
     varint  the stream's length in the original, > 0
     varint  unpacked length, > 0, at most 64 times the stream's
     varint  recipe length, > 0
     the recipe
-  kind 4 (after 0.3.0):
+  kind 4 (since 0.4.0):
     varint  gap: from the end of the region before (the first: from the
             file's start)
     varint  length, even, > 0
@@ -129,7 +129,7 @@ executable sections of an ARM64 ELF, PE or Mach-O (universal ones too),
 when they lie in bytes of a kind 0 segment, and the same tables of an
 executable that is a kind 3 segment's unpacked bytes (`pas/peafilter.pas`).
 
-**Kind 3** (after 0.3.0). A raw deflate stream (RFC 1951), or a zlib one
+**Kind 3** (since 0.4.0). A raw deflate stream (RFC 1951), or a zlib one
 with its 2-byte header and, when it is right, its Adler-32. The recipe is
 the one PPA's deflate engine writes ([PREFLATE.md](../vendor/ppa/PREFLATE.md)):
 a version byte (3 to 6), then `RecipeBytes`: zlib's parameters, with its
@@ -142,7 +142,7 @@ those whose contents look compressed already (`pas/peacodec.pas`,
 `pas/peadefl.pas`). It leaves E8/E9 on for contents that start as an
 executable (`MZ` or `7F ELF`).
 
-**Kind 4** (after 0.3.0). It takes no place among the segments: it names a
+**Kind 4** (since 0.4.0). It takes no place among the segments: it names a
 region of the original, and once every other segment is rebuilt, each pair
 of bytes in it is swapped. The segments hold the region with its bytes
 swapped back, where its deflate streams can be read: Installer VISE writes

@@ -58,8 +58,8 @@ comes back byte for byte, and nothing is written unless it verified.
   (Linux distributions, GoReleaser and other CI): unpacked, modeled, and
   packed again byte for byte on extraction.
 - **UPX-packed files, LZMA**, official releases included.
-- **Deflate streams** inside any file (installers, zlib resources), after
-  0.3.0: unpacked, modeled, and written again bit for bit, whichever
+- **Deflate streams** inside any file (installers, zlib resources), since
+  0.4.0: unpacked, modeled, and written again bit for bit, whichever
   encoder made them; Installer VISE's too, which it keeps byte-swapped.
 - **Other compressed parts** that look random (LZMA or CAB installer
   payloads, images) are kept as they are.

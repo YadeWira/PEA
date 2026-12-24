@@ -50,6 +50,10 @@ for p in tests/compat/*.0.1.0.pea; do
 done
 "$OUT/pea" x -q -f --no-sync tests/compat/a64.elf.0.3.0.pea -o "$D/x/old-a64.elf"
 cmp -s tests/arch/a64.elf "$D/x/old-a64.elf" || { echo "FAIL: the 0.3.0 ARM64 file does not open as it did"; exit 1; }
+for n in setup.bin vise.bin; do
+  "$OUT/pea" x -q -f --no-sync "tests/compat/$n.0.4.0.pea" -o "$D/x/old-$n"
+  cmp -s "tests/samples/$n" "$D/x/old-$n" || { echo "FAIL: $n.0.4.0.pea does not open as it did"; exit 1; }
+done
 echo "earlier releases' files open"
 # the output is never the input itself, -f or not, by its name or a link
 I="$D/own"; rm -rf "$I"; mkdir -p "$I"
