@@ -77,5 +77,5 @@ begin
   Check(raised, 'a negative start is refused');
 
   Writeln(cells, ' cells, ', failures, ' failures');
-  if (failures > 0) or (cells < 60) then Halt(1);
+  if (failures > 0) or (cells < 38) then Halt(1);   { 12 vectors, at most 3 checks each, and 2 more }
 end.

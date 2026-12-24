@@ -5,8 +5,13 @@ Until the UPX codec arrives these are plain files, stored as they are:
   plain.txt  English-like text
   code.bin   bytes shaped like x86 code (opcodes, call/jump displacements)
   mixed.bin  code around 140,000 random bytes (kept out of the model)
+  setup.bin  shaped like an installer: code, then deflate streams (zlib's
+             and bare, at several levels, one cut into flushes, one of random
+             bytes) with small headers between them
+             (another zlib library may write other streams: the committed
+             file is the one the hashes are of)
 """
-import os, random
+import os, random, zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, 'tests', 'samples')
@@ -36,3 +41,27 @@ with open(os.path.join(OUT, 'code.bin'), 'wb') as f:
 # the middle goes into the .pea as it is, not through the model
 with open(os.path.join(OUT, 'mixed.bin'), 'wb') as f:
     f.write(bytes(code[:3000]) + bytes(rnd.getrandbits(8) for _ in range(140000)) + bytes(code[3000:]))
+
+
+def deflate(data, level, raw, flush=0):
+    c = zlib.compressobj(level, zlib.DEFLATED, -15 if raw else 15, 8)
+    out = b''
+    if flush:
+        for i in range(0, len(data), flush):
+            out += c.compress(data[i:i + flush]) + c.flush(zlib.Z_SYNC_FLUSH)
+    else:
+        out = c.compress(data)
+    return out + c.flush()
+
+
+text = open(os.path.join(OUT, 'plain.txt'), 'rb').read()
+parts = [(text[:5000], 6, False, 0), (bytes(code), 9, True, 0), (text[2000:], 1, False, 0),
+         (text[::-1], 9, True, 1500), (bytes(rnd.getrandbits(8) & 15 for _ in range(6000)), 5, True, 0),
+         (bytes(rnd.getrandbits(8) for _ in range(5000)), 6, False, 0),
+         (b'MZ' + bytes(62) + bytes(code[::-1]), 6, False, 0)]
+with open(os.path.join(OUT, 'setup.bin'), 'wb') as f:
+    f.write(bytes(code[:2000]))
+    for k, (d, level, raw, flush) in enumerate(parts):
+        z = deflate(d, level, raw, flush)
+        f.write(b'FILE%04d' % k + len(d).to_bytes(4, 'little') + len(z).to_bytes(4, 'little') + z)
+    f.write(bytes(code[2000:2500]))

@@ -58,8 +58,11 @@ comes back byte for byte, and nothing is written unless it verified.
   (Linux distributions, GoReleaser and other CI): unpacked, modeled, and
   packed again byte for byte on extraction.
 - **UPX-packed files, LZMA**, official releases included.
-- **Already compressed parts** that look random (installer payloads,
-  embedded archives) are kept as they are.
+- **Deflate streams** inside any file (installers, zlib resources), after
+  0.3.0: unpacked, modeled, and written again bit for bit, whichever
+  encoder made them.
+- **Other compressed parts** that look random (LZMA or CAB installer
+  payloads, images) are kept as they are.
 
 The NRV streams of official UPX releases (a closed compressor) go through
 as bytes, and so does anything else PEA does not take; `pea info` says
@@ -215,7 +218,7 @@ notes are in [doc/CODEC.md](doc/CODEC.md), the file format in
 
 ## Building
 
-FreePascal 3.2 and a C compiler (gcc or clang, for the library):
+FreePascal 3.2 and a C compiler (gcc or clang; `CC` picks it):
 
 ```sh
 ./build.sh                 # build/pea and the test programs

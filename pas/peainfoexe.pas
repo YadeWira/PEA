@@ -16,7 +16,7 @@ procedure DescribeExe(const d: TBytes; n: TInfoNode);
 
 implementation
 
-uses peaupx;
+uses peaupx, peadefl;
 
 function U16(const d: TBytes; p: SizeInt; be: Boolean): LongWord;
 begin
@@ -116,6 +116,25 @@ begin
   end;
 end;
 
+{ the deflate streams in it (an installer's files, compressed resources):
+  what the search finds; pea a takes those it can write again bit for bit }
+procedure DescribeDeflate(const d: TBytes; n: TInfoNode);
+var f: TDeflFounds; cnt, i: SizeInt; o: TInfoNode; packed_, plain: QWord;
+begin
+  f := nil; cnt := 0;
+  FindDeflate(d, 0, Length(d), f, cnt);
+  if cnt = 0 then Exit;
+  packed_ := 0; plain := 0;
+  for i := 0 to cnt - 1 do begin
+    Inc(packed_, f[i].Len);
+    Inc(plain, f[i].Plain);
+  end;
+  o := n.Obj('deflate');
+  o.Num('found_streams', cnt);
+  o.Num('packed_bytes', packed_);
+  o.Num('unpacked_bytes', plain);
+end;
+
 procedure DescribeExe(const d: TBytes; n: TInfoNode);
 var
   k: TExeKind;
@@ -158,6 +177,7 @@ begin
         n.Num('architectures', U32(d, 4, True));
       end;
   end;
+  if InfoDepth <> idStructure then DescribeDeflate(d, n);
   u := n.Obj('upx');
   hs := UpxFindHeaders(d);
   if Length(hs) = 0 then begin

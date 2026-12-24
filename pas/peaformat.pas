@@ -39,6 +39,7 @@ type
   { What the coder saw. Streams: the streams the file was split into
     (0 while every file is stored whole). }
   TPeaStats = record
+    { UPX's and deflate's }
     Streams: SizeInt;
     StoredBytes: QWord;
   end;
@@ -106,7 +107,7 @@ begin
   end else begin
     SetLength(Result, PEA_HEADER + Length(payload));
     Move(payload[0], Result[PEA_HEADER], Length(payload));
-    st.Streams := cst.Streams;
+    st.Streams := cst.Streams + cst.DeflStreams;
   end;
   FillChar(Result[0], PEA_HEADER, 0);
   for i := 0 to 3 do Result[i] := PEA_MAGIC[i];

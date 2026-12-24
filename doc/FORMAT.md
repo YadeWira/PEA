@@ -26,8 +26,8 @@ file that does not is damaged, and nothing is written.
 
 The original is cut into segments that follow each other: bytes for the
 model, bytes kept as they are (already compressed data, which the model
-would only slow down), and UPX streams, which the payload holds unpacked
-together with the recipe that packs them again.
+would only slow down), and UPX streams and deflate streams, which the
+payload holds unpacked together with the recipe that packs them again.
 
 `varint` is an unsigned LEB128 number (7 bits a byte, low first, bit 7 set
 on every byte but the last; at most 9 bytes).
@@ -36,7 +36,7 @@ on every byte but the last; at most 9 bytes).
 varint  segment count
 per segment:
   byte    kind: 0 = bytes through the model, 1 = a UPX stream,
-          2 = bytes kept as they are
+          2 = bytes kept as they are, 3 = a deflate stream
   kind 0, 2:
     varint  length
   kind 1:
@@ -47,11 +47,17 @@ per segment:
     byte    flags: bit 0 = UPX filtered the stream (no E8/E9 over it)
     varint  packed length (the stream's bytes in the original), > 0
     varint  unpacked length, > 0
+  kind 3 (after 0.3.0):
+    byte    flags: bit 0 = no E8/E9 over it
+    varint  the stream's length in the original, > 0
+    varint  unpacked length, > 0, at most 64 times the stream's
+    varint  recipe length, > 0
+    the recipe
 byte    model: 1 = one stream, 2 = in blocks; + 64 when the model is its
         version 2; + 32 (only with the 64) when it is version 2's
         ARM64 variant; + 128 when the data is filtered
 varint  data length: the sum of the segments' lengths (kind 0) and
-        unpacked lengths (kind 1)
+        unpacked lengths (kinds 1 and 3)
 if filtered (below):
         varint  filter count, > 0
         per filter: varint gap, varint length (> 0), byte W, byte S, byte R
@@ -85,8 +91,8 @@ almost no repeated 4-byte strings is kept as it is (installer payloads,
 embedded archives, compressed resources). The test is in
 `LooksCompressed` (`pas/peacodec.pas`); a reader does not repeat it.
 
-**The data** is each kind 0 or 1 segment's bytes in order: a kind 0
-segment's bytes, a kind 1 segment's unpacked bytes (kind 2 segments are
+**The data** is each kind 0, 1 or 3 segment's bytes in order: a kind 0
+segment's bytes, a kind 1 or 3 segment's unpacked bytes (kind 2 segments are
 not part of it). Before coding, E8/E9 (below) goes over
 each run of consecutive segments whose flag bit 0 is clear (kind 0
 segments count as clear), with positions counted from the start of the
@@ -115,7 +121,21 @@ says everything. The writer takes the regions from the original's ELF
 section headers (relocations, symbol tables, `.eh_frame_hdr`, `.got`,
 `.got.plt`, `.init_array`) or PE's `.reloc`, and ARM64 code from the
 executable sections of an ARM64 ELF, PE or Mach-O (universal ones too),
-when they lie in bytes of a kind 0 segment (`pas/peafilter.pas`).
+when they lie in bytes of a kind 0 segment, and the same tables of an
+executable that is a kind 3 segment's unpacked bytes (`pas/peafilter.pas`).
+
+**Kind 3** (after 0.3.0). A raw deflate stream (RFC 1951), or a zlib one
+with its 2-byte header and, when it is right, its Adler-32. The recipe is
+the one PPA's deflate engine writes ([PREFLATE.md](../vendor/ppa/PREFLATE.md)):
+a version byte (3 to 6), then `RecipeBytes`: zlib's parameters, with its
+flushes if any; miniz's or libdeflate's; or, for any other encoder, a
+predictor's parameters and the corrections to it. Rebuilding gives exactly
+the stream's length, or the `.pea` is damaged. The writer looks for streams
+of at least 512 bytes at every offset outside UPX's, takes those a recipe
+of at most 1/8 of the stream writes again bit for bit, and leaves as bytes
+those whose contents look compressed already (`pas/peacodec.pas`,
+`pas/peadefl.pas`). It leaves E8/E9 on for contents that start as an
+executable (`MZ` or `7F ELF`).
 
 **Rebuilding a UPX stream.** The packed bytes of a kind 1 segment are:
 

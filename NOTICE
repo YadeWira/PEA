@@ -20,6 +20,15 @@ filter's executable detection (PE, ELF, Mach-O) is PEA's own.
 Formats and coders of others
 ----------------------------
 
+vendor/ppa is a copy (not renamed) of the deflate engine of PPA
+(https://github.com/YadeWira/PPA; tag and files in vendor/ppa/VENDOR.md),
+taken from PZA with the unit over it (pas/peadefl.pas, from PZA's
+pas/pzadefl.pas), all by the same author under the same MIT license. It
+carries zlib's deflate choices (Jean-loup Gailly and Mark Adler, the zlib
+license), miniz (Rich Geldreich, MIT), libdeflate (Eric Biggers, MIT) and
+zopfli (Google, Apache 2.0); their notices are in vendor/ppa/NOTICE, which
+the release archives hold as NOTICE-deflate.
+
 pas/pealzma.pas is a FreePascal port of the LZMA SDK 4.43 encoder and
 decoder by Igor Pavlov, which is in the public domain; it gives the very
 bytes the SDK gives (pas/tests/lzma_golden.txt).

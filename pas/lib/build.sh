@@ -48,11 +48,16 @@ esac
 for f in peafilter pea7z; do
   $CC $FLAGS $PIC -c "$HERE/$f.c" -o "$OUT/c/$f.o"
 done
+# the deflate search and engine (pas/build_c.sh), with the same options
+A=; case "$CC $($CC -dumpmachine 2>/dev/null)" in *-m32*|*i686*|*i386*|*i586*) A="-march=i686" ;; esac
+# shellcheck disable=SC2086
+sh "$PAS/build_c.sh" "$OUT/c" $PIC $A
+VP=$(dirname "$PAS")/vendor/ppa/pas
 CG=; [ -n "$PIC" ] && CG=-Cg
 echo "units from $PAS, objects in $OUT/c"
 # MSYS would take "-Fud:/..." for a list of paths (the colon) and rewrite
 # it: no conversion for FreePascal's arguments
 # shellcheck disable=SC2086
-MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' $FPC -B -O3 -dPEA_FAST $CG $LDN -Fu"$PAS" -Fi"$PAS" -Fo"$OUT/c" -FU"$OUT/u" -o"$OUT/pea.$EXT" "$HERE/pealib.pas" \
+MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' $FPC -B -O3 -dPEA_FAST -dPPA_FAST $CG $LDN -Fu"$PAS" -Fi"$PAS" -Fu"$VP" -Fi"$VP" -Fo"$OUT/c" -FU"$OUT/u" -o"$OUT/pea.$EXT" "$HERE/pealib.pas" \
   > "$OUT/fpc.log" 2>&1 || { cat "$OUT/fpc.log"; exit 1; }
 echo "$OUT/pea.$EXT"

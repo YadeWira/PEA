@@ -83,8 +83,10 @@ jobs:
           CLI=pea-$V-$P; LIBP=pea-$V-lib-$P
           mkdir -p dist "$CLI" "$LIBP"
           cp build/ci/pea$EXE README.md LICENSE NOTICE doc/CLI.md "$CLI/"
+          cp vendor/ppa/NOTICE "$CLI/NOTICE-deflate"
           # libpea: the C library and 7-Zip / 7-Zip-zstd plugin
           cp build/ci/lib/$LIB pas/lib/pea.h doc/LIBRARY.md LICENSE NOTICE "$LIBP/"
+          cp vendor/ppa/NOTICE "$LIBP/NOTICE-deflate"
           for d in "$CLI" "$LIBP"; do
             case $P in
               windows-*) 7z a -tzip -bso0 "dist/$d.zip" "$d" ;;

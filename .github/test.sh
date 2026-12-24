@@ -10,14 +10,28 @@ cd "$HERE"
 ./build.sh build/ci
 OUT=$HERE/build/ci
 T=$OUT/tests
-"$T/test_blake3" pas/tests/kat.txt | tail -1
-"$T/test_format" | tail -1
-"$T/test_filter" | tail -1
-"$T/test_exe" | tail -1
-"$T/test_nrv" pas/tests/nrv_golden.txt tests/samples | tail -1
-"$T/test_lzma" pas/tests/lzma_golden.txt tests/samples | tail -1
-PEA=$OUT/pea pas/tests/cli.sh | tail -1
-"$OUT/pea" selftest | tail -1
+# the tests at the same time (each its own files), then each one's last
+# line; its own exit code, which a pipe to tail would lose
+mkdir -p "$OUT/log"
+start() { n=$1; shift; ( "$@" > "$OUT/log/$n.txt" 2>&1; echo $? > "$OUT/log/$n.rc" ) & }
+check() {
+  for n in "$@"; do
+    r=$(cat "$OUT/log/$n.rc")
+    [ "$r" = 0 ] || { cat "$OUT/log/$n.txt"; echo "FAIL: $n (exit $r)"; exit 1; }
+    tail -1 "$OUT/log/$n.txt"
+  done
+}
+start blake3 "$T/test_blake3" pas/tests/kat.txt
+start format "$T/test_format"
+start filter "$T/test_filter"
+start exe "$T/test_exe"
+start nrv "$T/test_nrv" pas/tests/nrv_golden.txt tests/samples
+start lzma "$T/test_lzma" pas/tests/lzma_golden.txt tests/samples
+start deflate "$T/test_deflate" tests/samples/setup.bin vendor/ppa/tests/recipes
+start cli env PEA="$OUT/pea" pas/tests/cli.sh
+start selftest "$OUT/pea" selftest
+wait
+check blake3 format filter exe nrv lzma deflate cli selftest
 # the round trip of every sample, and the .pea of each, hashed
 D=$OUT/peas
 rm -rf "$D"; mkdir -p "$D/x"
@@ -64,7 +78,7 @@ echo "the input is never the output"
 cmp -s tests/arch/a64.elf "$D/x/a64.elf" || { echo "FAIL: the ARM64 program does not come back"; exit 1; }
 echo "an ARM64 program comes back"
 # the model in blocks: its payload goes into hash.txt with the samples'
-"$T/test_blocks" "$D/blocks.payload" | tail -1
+start blocks "$T/test_blocks" "$D/blocks.payload"; wait; check blocks
 # the runnable mode (pea exe): on Linux x86-64, pack a real program (the
 # test binary itself), run it, and check pea x gives it back byte for byte.
 # Elsewhere only test_exe runs (the loader is this platform's, so a .pex

@@ -6,20 +6,24 @@
     varint  segment count
     per segment:
       byte  kind: 0 bytes as they are, 1 a UPX stream, 2 bytes as they
-            are and not through the model (already compressed data)
+            are and not through the model (already compressed data), 3 a
+            deflate stream (an installer's, a resource's)
       kind 0, 2: varint length
       kind 1: byte UPX method (2..10 NRV, 14 LZMA), byte level (1..10),
               byte props (LZMA: pb * 45 + lp * 9 + lc; NRV: 0),
               byte flags (bit 0: UPX filtered it, so no E8/E9 on it),
               varint packed length, varint unpacked length
+      kind 3: byte flags (bit 0: no E8/E9 on it), varint its length,
+              varint unpacked length, varint recipe length, the recipe
+              (peadefl: what writes the same stream from its bytes)
     byte    model: the E8/E9 transform (over each run of segments without
             flag bit 0, positions counted from the run's start), then
             1 = peacm, one stream;
             2 = peacm in blocks (peablocks), each its own stream
-    varint  data length (kinds 0 and 1)
+    varint  data length (kinds 0, 1 and 3)
     then each kind 2 segment's bytes, in order
     model 2: varint block size, then per block varint its stream's length
-    then the data through the model: each kind 0 or 1 segment's data, in
+    then the data through the model: each kind 0, 1 or 3 segment's data, in
     order, the bytes or the unpacked bytes (model 2: each block's stream,
     in order)
   Model 2 is written when the data is longer than CM_BLOCK, in blocks of
@@ -39,14 +43,18 @@ unit peacodec;
 
 interface
 
-uses SysUtils, peaupx, peacm, peablocks, peafilter;
+uses SysUtils, peaupx, peacm, peablocks, peafilter, peadefl;
 
 type
   ECodec = class(Exception);
 
   TCodecStats = record
+    { UPX's }
     Streams: SizeInt;
     PackedBytes, PlainBytes: QWord;
+    { deflate's: how many, their bytes, what they hold, their recipes }
+    DeflStreams: SizeInt;
+    DeflBytes, DeflPlain, DeflRecipes: QWord;
   end;
 
 { The coded payload of a: its UPX streams unpacked (if any), and all of
@@ -72,11 +80,22 @@ const
   SEG_RAW = 0;
   SEG_UPX = 1;
   SEG_STORE = 2;
+  SEG_DEFLATE = 3;
   FLAG_NO_E8 = 1;
   { the bytes outside UPX's streams are looked at in blocks of this size:
     one that looks already compressed is kept out of the model }
   STORE_BLOCK = 65536;
   STORE_MIN = 4096;
+  { a deflate stream holds at most this many times its bytes (the format's
+    bound, so that a small .pea cannot ask for much memory), and all of a
+    file's together at most DEFL_TOTAL bytes }
+  DEFL_EXPAND = 64;
+  DEFL_TOTAL = QWord(512) shl 20;
+  { the streams analyzed one after another by one context (peadefl's hints
+    go from each to the next): a batch ends at this many streams or bytes
+    held. Which streams make a batch does not depend on the threads }
+  DEFL_BATCH = 64;
+  DEFL_BATCH_BYTES = 2 shl 20;
   MODEL_CM = 1;
   MODEL_CM_BLOCKS = 2;
   { added to the model byte: a list of table filters (peafilter) follows
@@ -190,16 +209,100 @@ begin
   Result := True;
 end;
 
+{ Whether every block of d looks already compressed (a JPEG, an archive in
+  the installer): unpacking it would only give the model more of what it
+  cannot make smaller. }
+function AllCompressed(const d: TBytes): Boolean;
+var q, n: SizeInt;
+begin
+  q := 0;
+  while q < Length(d) do begin
+    n := Length(d) - q;
+    if n > STORE_BLOCK then n := STORE_BLOCK;
+    if not LooksCompressed(d, q, n) then Exit(False);
+    Inc(q, n);
+  end;
+  Result := True;
+end;
+
+{ Whether d starts as an executable: its code gets E8/E9, and its tables
+  their filters }
+function IsExe(const d: TBytes): Boolean;
+begin
+  Result := (Length(d) >= 64) and
+    (((d[0] = $4D) and (d[1] = $5A)) or
+     ((d[0] = $7F) and (d[1] = $45) and (d[2] = $4C) and (d[3] = $46)));
+end;
+
+type
+  { a deflate stream the payload holds unpacked }
+  TDeflSeg = record
+    Pos, Len: SizeInt;     { in the file }
+    Plain, Recipe: TBytes;
+    Exe, Taken: Boolean;
+  end;
+
+  TDeflRun = class
+    a: TBytes;
+    limit: array of SizeInt;      { the end of the bytes a stream may take }
+    found: TDeflFounds;
+    first: array of SizeInt;      { each batch's first stream, and the end }
+    segs: array of TDeflSeg;
+    procedure Batch(k: SizeInt);
+  end;
+
+procedure TDeflRun.Batch(k: SizeInt);
+var
+  i, p, n, used: SizeInt;
+  ctx: TPeaDefl;
+  held, rec: TBytes;
+  framing: TStreamFraming;
+begin
+  ctx := TPeaDefl.Create(DEFL_TOTAL);
+  try
+    for i := first[k] to first[k + 1] - 1 do begin
+      if found[i].Plain > QWord(DEFL_EXPAND) * QWord(found[i].Len) then Continue;
+      p := found[i].Pos;
+      n := found[i].Len;
+      framing := sfRaw;
+      { inside a zlib stream: its header, and its Adler-32 when it is right }
+      if IsZlibHeader(a, p - 2) and ((i = 0) or (found[i - 1].Pos + found[i - 1].Len + 4 <= p - 2)) then begin
+        framing := sfZlib;
+        Dec(p, 2);
+        Inc(n, 6);
+        if n > limit[i] - p then n := limit[i] - p;
+      end;
+      if not ctx.Analyze(a, p, n, framing, held, rec, used) then Continue;
+      if (used < DEFL_MIN) or (Length(held) = 0) or
+         (QWord(Length(held)) > QWord(DEFL_EXPAND) * QWord(used)) then Continue;
+      { corrections that eat what the model would gain }
+      if Length(rec) > used div 8 then Continue;
+      if AllCompressed(held) then Continue;
+      with segs[i] do begin
+        Pos := p; Len := used;
+        Plain := held; Recipe := rec;
+        Exe := IsExe(held);
+        Taken := True;
+      end;
+    end;
+  finally
+    ctx.Free;
+  end;
+end;
+
 type
   TSegE = record
     Kind: Integer;
     Pos, Len: SizeInt;     { in the file }
-    Stream: SizeInt;       { SEG_UPX: index in the streams }
+    Stream: SizeInt;       { SEG_UPX, SEG_DEFLATE: index in the streams }
   end;
 
 function Encode(const a: TBytes; out st: TCodecStats; checked: Boolean; out modelData: TBytes): TBytes;
 var
   ss: TUpxStreams;
+  dr: TDeflRun;
+  ds: array of TDeflSeg;
+  nds, nextDs: SizeInt;
   b, data: TByteBuf;
   cm: TBytes;
   blocks: TBlockStreams;
@@ -215,7 +318,7 @@ var
   { the filters found in the original, moved to where their bytes are in
     the data: those that lie whole in one stretch of bytes for the model }
   procedure MapFilters;
-  var i, k, n: SizeInt; dp: SizeInt;
+  var i, j, k, n: SizeInt; dp: SizeInt; inner: TFilters;
   begin
     filters := nil;
     n := 0;
@@ -224,6 +327,22 @@ var
     for i := 0 to nseg - 1 do begin
       if segs[i].Kind = SEG_STORE then Continue;
       if segs[i].Kind = SEG_UPX then begin Inc(dp, ss[segs[i].Stream].ULen); Continue; end;
+      if segs[i].Kind = SEG_DEFLATE then begin
+        { an executable in the installer: its own tables (its ARM64 code
+          aside: that filter goes with the ARM64 model) }
+        if ds[segs[i].Stream].Exe then begin
+          inner := FindFilters(ds[segs[i].Stream].Plain);
+          for j := 0 to High(inner) do begin
+            if inner[j].W = FILTER_ARM64 then Continue;
+            if n >= Length(filters) then SetLength(filters, 2 * n + 8);
+            filters[n] := inner[j];
+            Inc(filters[n].First, dp);
+            Inc(n);
+          end;
+        end;
+        Inc(dp, Length(ds[segs[i].Stream].Plain));
+        Continue;
+      end;
       while (k <= High(found)) and (found[k].First < segs[i].Pos) do Inc(k);
       while (k <= High(found)) and (found[k].First + found[k].Len <= segs[i].Pos + segs[i].Len) do begin
         if n >= Length(filters) then SetLength(filters, 2 * n + 8);
@@ -254,7 +373,7 @@ var
   begin
     if len <= 0 then Exit;
     { neighbours of the same kind outside UPX's streams are one segment }
-    if (kind <> SEG_UPX) and (nseg > 0) and (segs[nseg - 1].Kind = kind) and
+    if (kind <> SEG_UPX) and (kind <> SEG_DEFLATE) and (nseg > 0) and (segs[nseg - 1].Kind = kind) and
        (segs[nseg - 1].Pos + segs[nseg - 1].Len = p) then begin
       Inc(segs[nseg - 1].Len, len);
       Exit;
@@ -265,7 +384,7 @@ var
   end;
 
   { the bytes a[p..p+len) outside the streams, block by block }
-  procedure AddBytes(p, len: SizeInt);
+  procedure AddPlain(p, len: SizeInt);
   var q, n: SizeInt;
   begin
     q := p;
@@ -277,10 +396,73 @@ var
     end;
   end;
 
+  { the same, with the deflate streams there }
+  procedure AddBytes(p, len: SizeInt);
+  var q: SizeInt;
+  begin
+    q := p;
+    while (nextDs < nds) and (ds[nextDs].Pos < p + len) do begin
+      AddPlain(q, ds[nextDs].Pos - q);
+      AddSeg(SEG_DEFLATE, ds[nextDs].Pos, ds[nextDs].Len, nextDs);
+      q := ds[nextDs].Pos + ds[nextDs].Len;
+      Inc(nextDs);
+    end;
+    AddPlain(q, p + len - q);
+  end;
+
+  { the deflate streams outside UPX's that a recipe writes again, into ds }
+  procedure FindDs;
+  var i, k, p, cnt, lim, nb: SizeInt; held, total: QWord;
+  begin
+    ds := nil; nds := 0; nextDs := 0;
+    dr := TDeflRun.Create;
+    try
+      cnt := 0; p := 0;
+      for i := 0 to Length(ss) do begin
+        if i < Length(ss) then lim := ss[i].Pos else lim := Length(a);
+        k := cnt;
+        if lim > p then FindDeflate(a, p, lim - p, dr.found, cnt);
+        if cnt > Length(dr.limit) then SetLength(dr.limit, 2 * cnt + 16);
+        while k < cnt do begin dr.limit[k] := lim; Inc(k); end;
+        if i < Length(ss) then p := ss[i].Pos + ss[i].CLen;
+      end;
+      if cnt = 0 then Exit;
+      dr.a := a;
+      SetLength(dr.segs, cnt);
+      SetLength(dr.first, cnt + 1);
+      nb := 0; held := 0; k := 0;
+      for i := 0 to cnt - 1 do begin
+        if (i = 0) or (i - k >= DEFL_BATCH) or (held >= DEFL_BATCH_BYTES) then begin
+          dr.first[nb] := i; Inc(nb);
+          k := i; held := 0;
+        end;
+        Inc(held, dr.found[i].Plain);
+      end;
+      dr.first[nb] := cnt;
+      ParallelFor(nb, @dr.Batch);
+      SetLength(ds, cnt);
+      total := 0; p := 0;
+      for i := 0 to cnt - 1 do
+        if dr.segs[i].Taken and (dr.segs[i].Pos >= p) and (total + QWord(Length(dr.segs[i].Plain)) <= DEFL_TOTAL) then begin
+          ds[nds] := dr.segs[i];
+          p := ds[nds].Pos + ds[nds].Len;
+          Inc(total, Length(ds[nds].Plain));
+          Inc(st.DeflStreams);
+          Inc(st.DeflBytes, ds[nds].Len);
+          Inc(st.DeflPlain, Length(ds[nds].Plain));
+          Inc(st.DeflRecipes, Length(ds[nds].Recipe));
+          Inc(nds);
+        end;
+    finally
+      dr.Free;
+    end;
+  end;
+
 begin
   st := Default(TCodecStats);
   Result := nil;
   ss := UpxFindStreams(a);
+  FindDs;
   b.d := nil; b.n := 0;
   data.d := nil; data.n := 0;
   segs := nil; nseg := 0;
@@ -308,6 +490,13 @@ begin
           if Filter <> 0 then b.Put(FLAG_NO_E8) else b.Put(0);
           b.PutVar(CLen); b.PutVar(ULen);
         end;
+      SEG_DEFLATE:
+        with ds[segs[i].Stream] do begin
+          b.Put(SEG_DEFLATE);
+          if Exe then b.Put(0) else b.Put(FLAG_NO_E8);
+          b.PutVar(Len); b.PutVar(Length(Plain)); b.PutVar(Length(Recipe));
+          b.PutBytes(Recipe, 0, Length(Recipe));
+        end;
     end;
   { the data for the model, with the runs E8/E9 goes over }
   nodes := nil;
@@ -322,6 +511,11 @@ begin
         with ss[segs[i].Stream] do begin
           AddRun(nodes, data.n, ULen, Filter = 0);
           data.PutBytes(Plain, 0, ULen);
+        end;
+      SEG_DEFLATE:
+        with ds[segs[i].Stream] do begin
+          AddRun(nodes, data.n, Length(Plain), Exe);
+          data.PutBytes(Plain, 0, Length(Plain));
         end;
     end;
   MapFilters;
@@ -379,6 +573,7 @@ type
   TSeg = record
     Kind, Method, Level, Props, Flags: Integer;
     CLen, ULen: QWord;
+    RPos, RLen: SizeInt;     { SEG_DEFLATE: its recipe, in the payload }
   end;
 
 type
@@ -387,16 +582,32 @@ type
     dpos, opos: array of SizeInt;
     bad: array of Boolean;
     n: SizeInt;
-    data, outp: TBytes;
+    c, data, outp: TBytes;
     procedure One(k: SizeInt);
   end;
 
 procedure TRepackRun.One(k: SizeInt);
-var re: TBytes;
+var re: TBytes; ctx: TPeaDefl;
 begin
   re := nil;
   with seg[k] do
-    if not UpxPack(Method, Level, Props, @data[dpos[k]], ULen, re) or (QWord(Length(re)) <> CLen) then
+    if Kind = SEG_DEFLATE then begin
+      ctx := TPeaDefl.Create(DEFL_TOTAL);
+      try
+        try
+          if not ctx.Rebuild(Copy(data, dpos[k], SizeInt(ULen)), Copy(c, RPos, RLen), re) or
+             (QWord(Length(re)) <> CLen) then
+            bad[k] := True
+          else
+            Move(re[0], outp[opos[k]], Length(re));
+        except
+          on EOutOfMemory do raise;
+          on Exception do bad[k] := True;
+        end;
+      finally
+        ctx.Free;
+      end;
+    end else if not UpxPack(Method, Level, Props, @data[dpos[k]], ULen, re) or (QWord(Length(re)) <> CLen) then
       bad[k] := True
     else
       Move(re[0], outp[opos[k]], Length(re));
@@ -472,8 +683,25 @@ begin
           segs[i].ULen := GetVar;
           if (segs[i].ULen = 0) or (segs[i].CLen = 0) then raise ECodec.Create('damaged: an empty stream');
         end;
+      SEG_DEFLATE:
+        begin
+          segs[i].Flags := Get;
+          if segs[i].Flags > FLAG_NO_E8 then raise ECodec.Create('damaged: unknown segment flags');
+          segs[i].CLen := GetVar;
+          segs[i].ULen := GetVar;
+          bv := GetVar;
+          if (segs[i].ULen = 0) or (segs[i].CLen = 0) then raise ECodec.Create('damaged: an empty stream');
+          if (segs[i].CLen > cap) or (segs[i].ULen > DEFL_EXPAND * segs[i].CLen) then
+            raise ECodec.Create('damaged: a deflate stream longer than it can be');
+          if (bv = 0) or (bv > QWord(Length(c) - p)) then raise ECodec.Create('damaged: the payload ends early');
+          segs[i].RPos := p;
+          segs[i].RLen := SizeInt(bv);
+          if TPeaDefl.TooNew(c[p]) then
+            raise ECodec.Create('a deflate stream''s recipe of a later PEA (version ' + IntToStr(c[p]) + ')');
+          Inc(p, segs[i].RLen);
+        end;
     else
-      raise ECodec.Create('damaged: an unknown segment kind');
+      raise ECodec.Create('an unknown segment kind (' + IntToStr(segs[i].Kind) + '): damaged, or of a later PEA');
     end;
     if (segs[i].CLen > cap) or (total + segs[i].CLen > cap) then
       raise ECodec.Create('damaged: longer than its declared size');
@@ -587,6 +815,7 @@ begin
       Inc(dp, segs[i].ULen);
       Inc(o, segs[i].CLen);
     end;
+    rp.c := c;
     rp.data := data;
     rp.outp := Result;
     ParallelFor(rp.n, @rp.One);

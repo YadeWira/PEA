@@ -4,8 +4,9 @@
 has the layout, and the unit headers have the details.
 
 1. **Find UPX's streams** (`peaupx`): every stream UPX left in the file
-   that PEA can rebuild byte for byte, and its recipe.
-2. **Cut the file into segments**: bytes as they are, and UPX streams
+   that PEA can rebuild byte for byte, and its recipe. Then deflate's
+   (`peadefl`), everywhere else.
+2. **Cut the file into segments**: bytes as they are, and the streams
    replaced by their unpacked bytes (`peacodec`).
 3. **Transform and model** the data: E8/E9 over the parts UPX did not
    filter, then the context-mixing model (`peacm`, with `peax86`).
@@ -13,7 +14,9 @@ has the layout, and the unit headers have the details.
    before anything is written; a file the model does not make smaller is
    stored as it is.
 
-## 1. UPX's streams
+## 1. The streams
+
+### UPX's
 
 A stream is found two ways, so that no one UPX version's layout has to be
 known:
@@ -40,6 +43,23 @@ pipelines) give NRV streams PEA rebuilds; the official UPX releases use a
 closed NRV library (NRV 0.84) whose streams PEA does not rebuild: they
 stay as bytes (doc/RESEARCH.md says why recording that compressor's
 choices does not pay). LZMA streams are rebuilt from both.
+
+### Deflate's
+
+Installers and resources hold deflate streams (zlib's, or bare ones with no
+mark at all). The search (`peadeflscan.c`) reads every offset as deflate,
+keeping no output: most offsets fail within a few bits, and a stream that
+reads to its end, is at least 512 bytes long and holds more than it takes
+is a candidate. PPA's deflate engine (`vendor/ppa`, over `peadefl`) then
+looks for a recipe that writes the same bits: zlib's parameters, zlib's
+with flushes, miniz's, libdeflate's, or, for any other encoder, a predictor
+and its corrections. A stream is taken when its recipe gives it back and is
+at most 1/8 of its size.
+
+Neighbouring streams usually come from one encoder with one setting, so the
+recipe of one is tried first on the next. To keep the `.pea` the same with
+any number of threads, the streams are cut into fixed batches (64 streams
+or 2 MiB of contents), each starting afresh.
 
 ## 2. Segments
 
