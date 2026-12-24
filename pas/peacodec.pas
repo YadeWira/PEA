@@ -16,6 +16,10 @@
       kind 3: byte flags (bit 0: no E8/E9 on it), varint its length,
               varint unpacked length, varint recipe length, the recipe
               (peadefl: what writes the same stream from its bytes)
+      kind 4: varint gap, varint length (even): no bytes of its own, but
+              a region of the file, gap bytes after the end of the one
+              before, whose pairs of bytes are swapped once the rest is
+              rebuilt (peaswap: Installer VISE's archive)
     byte    model: the E8/E9 transform (over each run of segments without
             flag bit 0, positions counted from the run's start), then
             1 = peacm, one stream;
@@ -43,7 +47,7 @@ unit peacodec;
 
 interface
 
-uses SysUtils, peaupx, peacm, peablocks, peafilter, peadefl;
+uses SysUtils, peaupx, peacm, peablocks, peafilter, peadefl, peaswap;
 
 type
   ECodec = class(Exception);
@@ -81,6 +85,7 @@ const
   SEG_UPX = 1;
   SEG_STORE = 2;
   SEG_DEFLATE = 3;
+  SEG_SWAP = 4;
   FLAG_NO_E8 = 1;
   { the bytes outside UPX's streams are looked at in blocks of this size:
     one that looks already compressed is kept out of the model }
@@ -297,8 +302,11 @@ type
     Stream: SizeInt;       { SEG_UPX, SEG_DEFLATE: index in the streams }
   end;
 
-function Encode(const a: TBytes; out st: TCodecStats; checked: Boolean; out modelData: TBytes): TBytes;
+function Encode(const original: TBytes; out st: TCodecStats; checked: Boolean; out modelData: TBytes): TBytes;
 var
+  { the original, with its swapped regions put right }
+  a: TBytes;
+  swaps: TSwapRegions;
   ss: TUpxStreams;
   dr: TDeflRun;
   ds: array of TDeflSeg;
@@ -461,6 +469,12 @@ var
 begin
   st := Default(TCodecStats);
   Result := nil;
+  a := original;
+  swaps := FindSwapped(a);
+  if swaps <> nil then begin
+    a := Copy(original);
+    for i := 0 to High(swaps) do SwapPairs(a, swaps[i].First, swaps[i].Len);
+  end;
   ss := UpxFindStreams(a);
   FindDs;
   b.d := nil; b.n := 0;
@@ -477,7 +491,12 @@ begin
   end;
   AddBytes(pos, Length(a) - pos);
   { the segment table }
-  b.PutVar(nseg);
+  b.PutVar(nseg + Length(swaps));
+  pos := 0;
+  for i := 0 to High(swaps) do begin
+    b.Put(SEG_SWAP); b.PutVar(swaps[i].First - pos); b.PutVar(swaps[i].Len);
+    pos := swaps[i].First + swaps[i].Len;
+  end;
   for i := 0 to nseg - 1 do
     case segs[i].Kind of
       SEG_RAW, SEG_STORE:
@@ -634,6 +653,9 @@ var
   bsize, nblk, k: SizeInt;
   bv, bl: QWord;
   bpos, blen: array of SizeInt;
+  swaps: TSwapRegions;
+  nsw: SizeInt;
+  swEnd: QWord;
 
   function Get: Byte;
   begin
@@ -662,6 +684,7 @@ begin
   segs := nil;
   SetLength(segs, nseg);
   total := 0;
+  swaps := nil; nsw := 0; swEnd := 0;
   for i := 0 to nseg - 1 do begin
     segs[i].Kind := Get;
     case segs[i].Kind of
@@ -700,6 +723,18 @@ begin
             raise ECodec.Create('a deflate stream''s recipe of a later PEA (version ' + IntToStr(c[p]) + ')');
           Inc(p, segs[i].RLen);
         end;
+      SEG_SWAP:
+        begin
+          bv := GetVar;
+          bl := GetVar;
+          if (bv > cap) or (bl = 0) or (bl > cap) or Odd(bl) or (swEnd + bv + bl > cap) then
+            raise ECodec.Create('damaged: a swapped region');
+          if nsw >= Length(swaps) then SetLength(swaps, 2 * nsw + 4);
+          swaps[nsw].First := SizeInt(swEnd + bv);
+          swaps[nsw].Len := SizeInt(bl);
+          Inc(nsw);
+          swEnd := swEnd + bv + bl;
+        end;
     else
       raise ECodec.Create('an unknown segment kind (' + IntToStr(segs[i].Kind) + '): damaged, or of a later PEA');
     end;
@@ -707,6 +742,7 @@ begin
       raise ECodec.Create('damaged: longer than its declared size');
     Inc(total, segs[i].CLen);
   end;
+  if swEnd > total then raise ECodec.Create('damaged: a swapped region past the end');
   model := Get;
   filtered := (model and MODEL_FILTERED) <> 0;
   if (model and MODEL_V2) <> 0 then ver := CM_V2 else ver := CM_V1;
@@ -800,6 +836,7 @@ begin
     SetLength(rp.seg, nseg); SetLength(rp.dpos, nseg); SetLength(rp.opos, nseg); SetLength(rp.bad, nseg);
     rp.n := 0;
     for i := 0 to nseg - 1 do begin
+      if segs[i].Kind = SEG_SWAP then Continue;
       if segs[i].Kind = SEG_STORE then begin
         Move(c[sp], Result[o], segs[i].CLen);
         Inc(sp, SizeInt(segs[i].CLen));
@@ -821,6 +858,7 @@ begin
     ParallelFor(rp.n, @rp.One);
     for i := 0 to rp.n - 1 do
       if rp.bad[i] then raise ECodec.Create('damaged: a stream does not pack to its size');
+    for i := 0 to nsw - 1 do SwapPairs(Result, swaps[i].First, swaps[i].Len);
   finally
     rp.Free;
   end;

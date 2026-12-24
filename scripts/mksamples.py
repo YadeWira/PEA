@@ -8,6 +8,8 @@ Until the UPX codec arrives these are plain files, stored as they are:
   setup.bin  shaped like an installer: code, then deflate streams (zlib's
              and bare, at several levels, one cut into flushes, one of random
              bytes) with small headers between them
+  vise.bin   shaped like Installer VISE's archive: deflate streams whose
+             bytes are swapped in pairs
              (another zlib library may write other streams: the committed
              file is the one the hashes are of)
 """
@@ -65,3 +67,19 @@ with open(os.path.join(OUT, 'setup.bin'), 'wb') as f:
         z = deflate(d, level, raw, flush)
         f.write(b'FILE%04d' % k + len(d).to_bytes(4, 'little') + len(z).to_bytes(4, 'little') + z)
     f.write(bytes(code[2000:2500]))
+
+
+def swap(b):
+    b = bytearray(b)
+    b[0::2], b[1::2] = b[1::2], b[0::2]
+    return bytes(b)
+
+
+# as Installer VISE's: its mark, then streams back to back (at odd and even
+# offsets) with every pair of bytes swapped, from an odd offset of the file
+z = b''.join(deflate(d, 6, False) for d in (text, bytes(code), text[1:4001], bytes(code[::-1])))
+bare = deflate(bytes(rnd.getrandbits(8) & 31 for _ in range(9000)), 6, True)
+z += b'DATA' + bare
+z += b'\0' * (len(z) & 1)
+with open(os.path.join(OUT, 'vise.bin'), 'wb') as f:
+    f.write(bytes(code[:1001]) + swap(z) + bytes(code[1001:1500]) + b'ESIV\0\0\0\0')

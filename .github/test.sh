@@ -27,7 +27,7 @@ start filter "$T/test_filter"
 start exe "$T/test_exe"
 start nrv "$T/test_nrv" pas/tests/nrv_golden.txt tests/samples
 start lzma "$T/test_lzma" pas/tests/lzma_golden.txt tests/samples
-start deflate "$T/test_deflate" tests/samples/setup.bin vendor/ppa/tests/recipes
+start deflate "$T/test_deflate" tests/samples vendor/ppa/tests/recipes
 start cli env PEA="$OUT/pea" pas/tests/cli.sh
 start selftest "$OUT/pea" selftest
 wait

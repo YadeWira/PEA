@@ -1,7 +1,7 @@
 { Deflate streams in the codec (peadefl, peacodec's segment kind 3):
-  test_deflate SAMPLE RECIPES-DIR
-  SAMPLE (tests/samples/setup.bin) has its streams found and taken, comes
-  back, and gives the same payload with no thread to borrow and with three;
+  test_deflate SAMPLES-DIR RECIPES-DIR
+  setup.bin and vise.bin (streams of swapped bytes) of tests/samples have
+  their streams found and taken, come back, and give the same payload with no thread to borrow and with three;
   every stream of vendor/ppa/tests/recipes (zlib, miniz, libdeflate, zopfli,
   7-Zip...) comes back from between other bytes; a payload damaged or cut
   anywhere is refused or gives other bytes, never a fault. }
@@ -46,13 +46,12 @@ begin
   end;
 end;
 
-procedure Sample(const a: TBytes);
+procedure Sample(const a: TBytes; want: SizeInt);
 var p, q, b, md: TBytes; st: TCodecStats; spare: LongInt; i, n, t: SizeInt; refused, other: Integer;
 begin
   CmBudget := nil;
   p := CodecEncode(a, st);
-  { seven streams, one of random bytes that zlib stored: not worth it }
-  Check(st.DeflStreams = 6, 'six streams taken, not ' + IntToStr(st.DeflStreams));
+  Check(st.DeflStreams = want, IntToStr(want) + ' streams taken, not ' + IntToStr(st.DeflStreams));
   Check(Same(CodecDecode(p, 0, QWord(Length(a))), a), 'the sample comes back');
   spare := 3;
   CmBudget := @spare;
@@ -112,8 +111,25 @@ begin
   Check(st.DeflStreams >= n - 6, 'most streams of other encoders taken');
 end;
 
+{ vise.bin cut short near a region's end, byte by byte }
+procedure Cuts(const a: TBytes);
+var b, p, md: TBytes; st: TCodecStats; k: SizeInt;
 begin
-  Sample(Load(ParamStr(1)));
+  for k := 1 to 12 do begin
+    b := Copy(a, 0, Length(a) - 507 - k);
+    { the mark, now before the region }
+    b[0] := $45; b[1] := $53; b[2] := $49; b[3] := $56;
+    p := CodecEncodeChecked(b, st, md);
+    Check(st.DeflStreams >= 4, 'a cut file: its streams taken');
+    Check(Same(CodecDecode(p, 0, QWord(Length(b)), md), b), 'a cut file comes back');
+  end;
+end;
+
+begin
+  { seven streams, one of random bytes that zlib stored: not worth it }
+  Sample(Load(ParamStr(1) + '/setup.bin'), 6);
+  Sample(Load(ParamStr(1) + '/vise.bin'), 5);
+  Cuts(Load(ParamStr(1) + '/vise.bin'));
   Recipes(ParamStr(2));
   Writeln('test_deflate: ', checks, ' checks, ', failures, ' failures');
   if failures > 0 then Halt(1);

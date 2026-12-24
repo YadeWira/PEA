@@ -61,6 +61,9 @@ recipe of one is tried first on the next. To keep the `.pea` the same with
 any number of threads, the streams are cut into fixed batches (64 streams
 or 2 MiB of contents), each starting afresh.
 
+Installer VISE keeps its deflate streams with every pair of bytes swapped;
+`peaswap` finds those regions and swaps them back first.
+
 ## 2. Segments
 
 Every byte of the file is in exactly one segment, in order. A UPX stream

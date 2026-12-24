@@ -36,7 +36,8 @@ on every byte but the last; at most 9 bytes).
 varint  segment count
 per segment:
   byte    kind: 0 = bytes through the model, 1 = a UPX stream,
-          2 = bytes kept as they are, 3 = a deflate stream
+          2 = bytes kept as they are, 3 = a deflate stream,
+          4 = no bytes: a region whose bytes are swapped in pairs
   kind 0, 2:
     varint  length
   kind 1:
@@ -53,6 +54,10 @@ per segment:
     varint  unpacked length, > 0, at most 64 times the stream's
     varint  recipe length, > 0
     the recipe
+  kind 4 (after 0.3.0):
+    varint  gap: from the end of the region before (the first: from the
+            file's start)
+    varint  length, even, > 0
 byte    model: 1 = one stream, 2 = in blocks; + 64 when the model is its
         version 2; + 32 (only with the 64) when it is version 2's
         ARM64 variant; + 128 when the data is filtered
@@ -136,6 +141,15 @@ of at most 1/8 of the stream writes again bit for bit, and leaves as bytes
 those whose contents look compressed already (`pas/peacodec.pas`,
 `pas/peadefl.pas`). It leaves E8/E9 on for contents that start as an
 executable (`MZ` or `7F ELF`).
+
+**Kind 4** (after 0.3.0). It takes no place among the segments: it names a
+region of the original, and once every other segment is rebuilt, each pair
+of bytes in it is swapped. The segments hold the region with its bytes
+swapped back, where its deflate streams can be read: Installer VISE writes
+its archive so. The writer looks for such regions only in a file that has
+the bytes `ESIV` (`pas/peaswap.pas`), and writes them before the other
+segments; a reader takes them anywhere in the list. All lie inside the
+file.
 
 **Rebuilding a UPX stream.** The packed bytes of a kind 1 segment are:
 

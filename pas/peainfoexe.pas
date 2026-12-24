@@ -16,7 +16,7 @@ procedure DescribeExe(const d: TBytes; n: TInfoNode);
 
 implementation
 
-uses peaupx, peadefl;
+uses peaupx, peadefl, peaswap;
 
 function U16(const d: TBytes; p: SizeInt; be: Boolean): LongWord;
 begin
@@ -118,9 +118,19 @@ end;
 
 { the deflate streams in it (an installer's files, compressed resources):
   what the search finds; pea a takes those it can write again bit for bit }
-procedure DescribeDeflate(const d: TBytes; n: TInfoNode);
-var f: TDeflFounds; cnt, i: SizeInt; o: TInfoNode; packed_, plain: QWord;
+procedure DescribeDeflate(const original: TBytes; n: TInfoNode);
+var d: TBytes; sw: TSwapRegions; swapped: QWord; f: TDeflFounds; cnt, i: SizeInt; o: TInfoNode; packed_, plain: QWord;
 begin
+  d := original;
+  sw := FindSwapped(d);
+  swapped := 0;
+  if sw <> nil then begin
+    d := Copy(original);
+    for i := 0 to High(sw) do begin
+      SwapPairs(d, sw[i].First, sw[i].Len);
+      Inc(swapped, sw[i].Len);
+    end;
+  end;
   f := nil; cnt := 0;
   FindDeflate(d, 0, Length(d), f, cnt);
   if cnt = 0 then Exit;
@@ -133,6 +143,8 @@ begin
   o.Num('found_streams', cnt);
   o.Num('packed_bytes', packed_);
   o.Num('unpacked_bytes', plain);
+  { Installer VISE's archive }
+  if swapped > 0 then o.Num('byte_swapped_region_bytes', swapped);
 end;
 
 procedure DescribeExe(const d: TBytes; n: TInfoNode);
