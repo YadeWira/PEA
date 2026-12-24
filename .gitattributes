@@ -1,6 +1,7 @@
 * text=auto eol=lf
 # test samples and .pea files are bytes: never convert their line ends
 tests/samples/** binary
+tests/arch/** binary
 vendor/ppa/tests/** binary
 *.gz binary
 *.zip binary

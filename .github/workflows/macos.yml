@@ -56,8 +56,12 @@ jobs:
           mkdir -p dist "$CLI" "$LIBP"
           cp build/ci/pea README.md LICENSE NOTICE doc/CLI.md "$CLI/"
           cp vendor/ppa/NOTICE "$CLI/NOTICE-deflate"
+          cp vendor/ppa/vendor/zopfli/COPYING "$CLI/LICENSE-zopfli"
+          cp vendor/ppa/vendor/libdeflate/COPYING "$CLI/LICENSE-libdeflate"
           cp build/ci/lib/pea.dylib pas/lib/pea.h doc/LIBRARY.md LICENSE NOTICE "$LIBP/"
           cp vendor/ppa/NOTICE "$LIBP/NOTICE-deflate"
+          cp vendor/ppa/vendor/zopfli/COPYING "$LIBP/LICENSE-zopfli"
+          cp vendor/ppa/vendor/libdeflate/COPYING "$LIBP/LICENSE-libdeflate"
           for d in "$CLI" "$LIBP"; do
             tar --uid 0 --gid 0 -czf "dist/$d.tar.gz" "$d"
           done

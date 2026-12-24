@@ -27,7 +27,8 @@ pas/pzadefl.pas), all by the same author under the same MIT license. It
 carries zlib's deflate choices (Jean-loup Gailly and Mark Adler, the zlib
 license), miniz (Rich Geldreich, MIT), libdeflate (Eric Biggers, MIT) and
 zopfli (Google, Apache 2.0); their notices are in vendor/ppa/NOTICE, which
-the release archives hold as NOTICE-deflate.
+the release archives hold as NOTICE-deflate, with LICENSE-zopfli and
+LICENSE-libdeflate.
 
 pas/pealzma.pas is a FreePascal port of the LZMA SDK 4.43 encoder and
 decoder by Igor Pavlov, which is in the public domain; it gives the very

@@ -56,7 +56,7 @@ begin
   st := n.Obj('stream');
   if h.stored then st.Str('kind', 'none: the original stored as is')
   else begin
-    st.Str('kind', 'coded: the file''s UPX streams, each through its codec');
+    st.Str('kind', 'coded: the file through PEA''s model, its UPX and deflate streams unpacked');
     st.Num('coded_bytes', h.payloadSize);
     if h.origSize > 0 then st.Fixed('ratio_percent', 100 * Length(d) / h.origSize);
   end;

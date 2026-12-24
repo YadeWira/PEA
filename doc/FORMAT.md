@@ -51,7 +51,8 @@ per segment:
   kind 3 (since 0.4.0):
     byte    flags: bit 0 = no E8/E9 over it
     varint  the stream's length in the original, > 0
-    varint  unpacked length, > 0, at most 64 times the stream's
+    varint  unpacked length, > 0, at most 64 times the stream's; at
+            most 512 MiB over all kind 3 segments
     varint  recipe length, > 0
     the recipe
   kind 4 (since 0.4.0):
@@ -132,7 +133,7 @@ executable that is a kind 3 segment's unpacked bytes (`pas/peafilter.pas`).
 **Kind 3** (since 0.4.0). A raw deflate stream (RFC 1951), or a zlib one
 with its 2-byte header and, when it is right, its Adler-32. The recipe is
 the one PPA's deflate engine writes ([PREFLATE.md](../vendor/ppa/PREFLATE.md)):
-a version byte (3 to 6), then `RecipeBytes`: zlib's parameters, with its
+a version byte (3 or 4), then `RecipeBytes`: zlib's parameters, with its
 flushes if any; miniz's or libdeflate's; or, for any other encoder, a
 predictor's parameters and the corrections to it. Rebuilding gives exactly
 the stream's length, or the `.pea` is damaged. The writer looks for streams

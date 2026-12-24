@@ -12,8 +12,8 @@ OUT=$HERE/build/ci
 T=$OUT/tests
 # the tests at the same time (each its own files), then each one's last
 # line; its own exit code, which a pipe to tail would lose
-mkdir -p "$OUT/log"
-start() { n=$1; shift; ( "$@" > "$OUT/log/$n.txt" 2>&1; echo $? > "$OUT/log/$n.rc" ) & }
+rm -rf "$OUT/log"; mkdir -p "$OUT/log"
+start() { n=$1; shift; ( r=0; "$@" > "$OUT/log/$n.txt" 2>&1 || r=$?; echo $r > "$OUT/log/$n.rc" ) & }
 check() {
   for n in "$@"; do
     r=$(cat "$OUT/log/$n.rc")
@@ -42,6 +42,17 @@ for f in tests/samples/*; do
   cmp -s "$f" "$D/x/$n" || { echo "FAIL: $n does not come back"; exit 1; }
 done
 echo "every sample back"
+# a deflate stream right after a UPX one whose last bytes look like a zlib
+# header; and a long run of a byte that is a literal of deflate's fixed
+# code, whose search once took the square of its length
+"$OUT/pea" a -q --no-sync tests/arch/upx-deflate.bin -o "$D/ud.pea"
+"$OUT/pea" x -q --no-sync "$D/ud.pea" -o "$D/x/ud"
+cmp -s tests/arch/upx-deflate.bin "$D/x/ud" || { echo "FAIL: a deflate stream after a UPX one"; exit 1; }
+head -c 3000000 /dev/zero | tr '\0' '*' > "$D/run"
+"$OUT/pea" a -q --no-sync "$D/run" -o "$D/run.pea"
+"$OUT/pea" x -q --no-sync "$D/run.pea" -o "$D/x/run"
+cmp -s "$D/run" "$D/x/run" || { echo "FAIL: a run of one byte"; exit 1; }
+echo "streams side by side and long runs come back"
 # the .pea files earlier releases wrote keep opening
 for p in tests/compat/*.0.1.0.pea; do
   n=$(basename "$p"); n=${n%.0.1.0.pea}

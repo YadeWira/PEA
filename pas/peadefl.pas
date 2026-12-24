@@ -29,10 +29,10 @@ interface
 uses SysUtils, ppadeflate, ppazlib, ppapreflate, ppacorr;
 
 const
-  { the highest recipe version this PEA reads: PPA's codec stream version
-    6 is the last that adds a deflate encoder (zopfli's Rust port); PPA's 7
-    is its Adam7 model, nothing of deflate }
-  PEA_RECIPE_VERSION_MAX = 6;
+  { the highest recipe version this PEA reads: 4, libdeflate's. PPA's 5 and
+    6 are zopfli's: PEA does not search for them (its streams get
+    corrections), and one of a few bytes can ask for hours of work }
+  PEA_RECIPE_VERSION_MAX = 4;
 
 type
   TStreamFraming = (sfRaw, sfZlib);
@@ -89,7 +89,7 @@ function IsZlibHeader(const a: TBytes; p: SizeInt): Boolean;
 implementation
 
 {$L peadeflscan.o}
-function pea_defl_work: SizeUInt; cdecl; external;
+function pea_defl_work(n: SizeUInt): SizeUInt; cdecl; external;
 function pea_defl_next(a: PByte; n, from, min: SizeUInt; out start, len: SizeUInt;
   out plain: QWord; work: Pointer): LongInt; cdecl; external;
 
@@ -98,7 +98,7 @@ var w: TBytes; at, s, l: SizeUInt; p: QWord;
 begin
   if n < DEFL_MIN then Exit;
   w := nil;
-  SetLength(w, pea_defl_work);
+  SetLength(w, pea_defl_work(n));
   at := 0;
   while pea_defl_next(@a[first], n, at, DEFL_MIN, s, l, p, @w[0]) <> 0 do begin
     if cnt >= Length(f) then SetLength(f, 2 * cnt + 16);

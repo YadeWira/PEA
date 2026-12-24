@@ -243,13 +243,15 @@ type
   { a deflate stream the payload holds unpacked }
   TDeflSeg = record
     Pos, Len: SizeInt;     { in the file }
+    PLen: SizeInt;         { Plain's length, also once it is let go }
     Plain, Recipe: TBytes;
     Exe, Taken: Boolean;
   end;
 
   TDeflRun = class
     a: TBytes;
-    limit: array of SizeInt;      { the end of the bytes a stream may take }
+    lower, limit: array of SizeInt;   { the bytes a stream may take: from, to }
+    skip: array of Boolean;       { past DEFL_TOTAL, or expands too much }
     found: TDeflFounds;
     first: array of SizeInt;      { each batch's first stream, and the end }
     segs: array of TDeflSeg;
@@ -266,12 +268,12 @@ begin
   ctx := TPeaDefl.Create(DEFL_TOTAL);
   try
     for i := first[k] to first[k + 1] - 1 do begin
-      if found[i].Plain > QWord(DEFL_EXPAND) * QWord(found[i].Len) then Continue;
+      if skip[i] then Continue;
       p := found[i].Pos;
       n := found[i].Len;
       framing := sfRaw;
       { inside a zlib stream: its header, and its Adler-32 when it is right }
-      if IsZlibHeader(a, p - 2) and ((i = 0) or (found[i - 1].Pos + found[i - 1].Len + 4 <= p - 2)) then begin
+      if (p - 2 >= lower[i]) and IsZlibHeader(a, p - 2) and ((i = 0) or (found[i - 1].Pos + found[i - 1].Len + 4 <= p - 2)) then begin
         framing := sfZlib;
         Dec(p, 2);
         Inc(n, 6);
@@ -286,6 +288,7 @@ begin
       with segs[i] do begin
         Pos := p; Len := used;
         Plain := held; Recipe := rec;
+        PLen := Length(held);
         Exe := IsExe(held);
         Taken := True;
       end;
@@ -348,7 +351,7 @@ var
             Inc(n);
           end;
         end;
-        Inc(dp, Length(ds[segs[i].Stream].Plain));
+        Inc(dp, ds[segs[i].Stream].PLen);
         Continue;
       end;
       while (k <= High(found)) and (found[k].First < segs[i].Pos) do Inc(k);
@@ -430,31 +433,40 @@ var
         if i < Length(ss) then lim := ss[i].Pos else lim := Length(a);
         k := cnt;
         if lim > p then FindDeflate(a, p, lim - p, dr.found, cnt);
-        if cnt > Length(dr.limit) then SetLength(dr.limit, 2 * cnt + 16);
-        while k < cnt do begin dr.limit[k] := lim; Inc(k); end;
+        if cnt > Length(dr.limit) then begin
+          SetLength(dr.limit, 2 * cnt + 16);
+          SetLength(dr.lower, 2 * cnt + 16);
+        end;
+        while k < cnt do begin dr.lower[k] := p; dr.limit[k] := lim; Inc(k); end;
         if i < Length(ss) then p := ss[i].Pos + ss[i].CLen;
       end;
       if cnt = 0 then Exit;
       dr.a := a;
       SetLength(dr.segs, cnt);
       SetLength(dr.first, cnt + 1);
+      SetLength(dr.skip, cnt);
+      { the bound on what is held, before anything is }
+      total := 0;
+      for i := 0 to cnt - 1 do
+        if (dr.found[i].Plain > QWord(DEFL_EXPAND) * QWord(dr.found[i].Len)) or
+           (total + dr.found[i].Plain > DEFL_TOTAL) then dr.skip[i] := True
+        else Inc(total, dr.found[i].Plain);
       nb := 0; held := 0; k := 0;
       for i := 0 to cnt - 1 do begin
         if (i = 0) or (i - k >= DEFL_BATCH) or (held >= DEFL_BATCH_BYTES) then begin
           dr.first[nb] := i; Inc(nb);
           k := i; held := 0;
         end;
-        Inc(held, dr.found[i].Plain);
+        if not dr.skip[i] then Inc(held, dr.found[i].Plain);
       end;
       dr.first[nb] := cnt;
       ParallelFor(nb, @dr.Batch);
       SetLength(ds, cnt);
-      total := 0; p := 0;
+      p := 0;
       for i := 0 to cnt - 1 do
-        if dr.segs[i].Taken and (dr.segs[i].Pos >= p) and (total + QWord(Length(dr.segs[i].Plain)) <= DEFL_TOTAL) then begin
+        if dr.segs[i].Taken and (dr.segs[i].Pos >= p) then begin
           ds[nds] := dr.segs[i];
           p := ds[nds].Pos + ds[nds].Len;
-          Inc(total, Length(ds[nds].Plain));
           Inc(st.DeflStreams);
           Inc(st.DeflBytes, ds[nds].Len);
           Inc(st.DeflPlain, Length(ds[nds].Plain));
@@ -517,8 +529,17 @@ begin
           b.PutBytes(Recipe, 0, Length(Recipe));
         end;
     end;
-  { the data for the model, with the runs E8/E9 goes over }
+  { the data for the model, with the runs E8/E9 goes over; its room at once,
+    and each stream's bytes let go when copied, so as not to hold them twice }
   nodes := nil;
+  pos := 0;
+  for i := 0 to nseg - 1 do
+    case segs[i].Kind of
+      SEG_RAW: Inc(pos, segs[i].Len);
+      SEG_UPX: Inc(pos, SizeInt(ss[segs[i].Stream].ULen));
+      SEG_DEFLATE: Inc(pos, ds[segs[i].Stream].PLen);
+    end;
+  SetLength(data.d, pos);
   for i := 0 to nseg - 1 do
     case segs[i].Kind of
       SEG_RAW:
@@ -535,9 +556,12 @@ begin
         with ds[segs[i].Stream] do begin
           AddRun(nodes, data.n, Length(Plain), Exe);
           data.PutBytes(Plain, 0, Length(Plain));
+          { an executable's are for MapFilters yet }
+          if not Exe then Plain := nil;
         end;
     end;
   MapFilters;
+  ds := nil;
   if data.n > CmBlockTarget then modelByte := MODEL_CM_BLOCKS else modelByte := MODEL_CM;
   if filters <> nil then modelByte := modelByte or MODEL_FILTERED;
   { ARM64 code and nothing else, with its sections found: the ARM64 model }
@@ -653,6 +677,7 @@ var
   bsize, nblk, k: SizeInt;
   bv, bl: QWord;
   bpos, blen: array of SizeInt;
+  dtotal: QWord;
   swaps: TSwapRegions;
   nsw: SizeInt;
   swEnd: QWord;
@@ -684,7 +709,7 @@ begin
   segs := nil;
   SetLength(segs, nseg);
   total := 0;
-  swaps := nil; nsw := 0; swEnd := 0;
+  swaps := nil; nsw := 0; swEnd := 0; dtotal := 0;
   for i := 0 to nseg - 1 do begin
     segs[i].Kind := Get;
     case segs[i].Kind of
@@ -716,6 +741,8 @@ begin
           if (segs[i].ULen = 0) or (segs[i].CLen = 0) then raise ECodec.Create('damaged: an empty stream');
           if (segs[i].CLen > cap) or (segs[i].ULen > DEFL_EXPAND * segs[i].CLen) then
             raise ECodec.Create('damaged: a deflate stream longer than it can be');
+          Inc(dtotal, segs[i].ULen);
+          if dtotal > DEFL_TOTAL then raise ECodec.Create('damaged: more deflate contents than a .pea holds');
           if (bv = 0) or (bv > QWord(Length(c) - p)) then raise ECodec.Create('damaged: the payload ends early');
           segs[i].RPos := p;
           segs[i].RLen := SizeInt(bv);

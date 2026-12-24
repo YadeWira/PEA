@@ -5,6 +5,13 @@
    almost everywhere. A stream it finds is only a candidate: peadefl takes
    it when it can write it again bit for bit.
 
+   The work is linear in the bytes searched. Bytes that read as deflate for
+   long and then fail (a run of one byte can be literals of the fixed code)
+   would cost their length again from every offset; so the places a try
+   passes are remembered (Seen) with how it ended, and a later try that
+   comes to one of them ends there the same way. What that does not catch
+   is bounded by an allowance per byte (credit).
+
    No library calls: libpea has no C runtime on Windows.
 
    SPDX-License-Identifier: MIT */
@@ -16,9 +23,9 @@
 typedef struct {
   const uint8_t *a;
   size_t n, p;      /* the bytes, and the next one to read */
+  size_t stop;      /* reading past this ends the try */
   uint64_t b;       /* the bits read ahead */
   unsigned k;       /* how many */
-  unsigned over;    /* zero bytes read past the end */
 } Bits;
 
 typedef struct {
@@ -29,7 +36,6 @@ typedef struct {
 static inline void fill(Bits *s) {
   while (s->k <= 56) {
     if (s->p < s->n) s->b |= (uint64_t)s->a[s->p] << s->k;
-    else s->over++;
     s->p++;
     s->k += 8;
   }
@@ -112,43 +118,136 @@ static const uint16_t DB[30] = {1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97,
 static const uint8_t DX[30] = {0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13};
 static const uint8_t ORD[19] = {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
 
-/* a block's symbols up to its end; 0 when they are not deflate's */
-static int symbols(Bits *s, const Code *L, const Code *D, uint64_t *out) {
+/* a place some try passed: a block's start, or a symbol's in a block of
+   the fixed code. What follows depends on nothing else but how many bytes
+   were out (a distance may not pass the start) */
+typedef struct {
+  uint64_t key;     /* the bit * 4 + the kind + 1; 0: empty */
+  uint64_t plain;   /* the bytes out from here to the end; in a try, before here */
+  size_t end;       /* where the stream ends; 0: it failed */
+  uint32_t hist;    /* the bytes out before here, at most WINDOW */
+  uint32_t next;    /* in a try: the one it passed before, + 1; OPEN set */
+} Seen;
+
+#define WINDOW 32768u
+#define OPEN 0x80000000u
+#define WAYS 4
+/* what a try that fails may cost: all of them together, bytes an offset */
+#define CREDIT_MAX ((size_t)1 << 30)
+#define CREDIT_BYTE 64
+
+typedef struct {
+  Code L, D, FL, FD;
+  int fixed;
+  uint32_t mask;    /* the places in seen, less 1; 0: not set yet */
+  uint32_t open;    /* the last place this try passed, + 1 */
+  size_t credit;
+  Seen seen[1];
+} Work;
+
+static uint32_t places(size_t n) {
+  uint32_t e = 1024;
+  while (e < 1u << 20 && e < n / 128) e *= 2;
+  return e;
+}
+
+/* the try comes to a place, o bytes out: 1 when how it ends is known
+   (*end, and *plain when not 0); 0: go on */
+static int pass(Work *w, uint64_t bit, unsigned kind, uint64_t o, size_t *end, uint64_t *plain) {
+  uint64_t key = bit * 4 + kind + 1;
+  uint32_t h = ((uint32_t)key ^ (uint32_t)(key >> 32) * 0x85EBCA6Bu) * 0x9E3779B1u;
+  uint32_t hist = o < WINDOW ? (uint32_t)o : WINDOW, i;
+  Seen *s, *to = 0;
+  s = w->seen + ((h ^ h >> 15) & w->mask & ~(uint32_t)(WAYS - 1));
+  for (i = 0; i < WAYS; i++, s++) {
+    if (s->next & OPEN) continue;
+    if (s->key == key) {
+      if (s->end ? hist >= s->hist : hist <= s->hist) {
+        *end = s->end;
+        *plain = o + s->plain;
+        return 1;
+      }
+      to = s;
+      break;
+    }
+    /* the one furthest back is of the least use */
+    if (!to || s->key < to->key) to = s;
+  }
+  if (!to) return 0;
+  to->key = key; to->plain = o; to->hist = hist;
+  to->next = w->open | OPEN;
+  w->open = (uint32_t)(to - w->seen) + 1;
+  return 0;
+}
+
+/* the try ended: what is known now of the places it passed. known 0: it
+   was cut short */
+static void settle(Work *w, int known, size_t end, uint64_t plain) {
+  while (w->open) {
+    Seen *s = w->seen + (w->open - 1);
+    w->open = s->next & ~OPEN;
+    s->next = 0;
+    if (known) { s->end = end; s->plain = end ? plain - s->plain : 0; }
+    else s->key = 0;
+  }
+}
+
+#define FAILED 0
+#define DONE 1
+#define KNOWN 2
+
+/* a block's symbols up to its end; FAILED when they are not deflate's;
+   KNOWN when pass knows how the stream ends. last: a block of the fixed
+   code, and whether it is the last (-1: another code) */
+static int symbols(Bits *s, const Code *L, const Code *D, uint64_t *out,
+                   Work *w, int last, size_t from, size_t *end) {
   uint64_t o = *out, d;
+  size_t mark = last < 0 ? (size_t)-1 : (s->p - s->k / 8) / 16 * 16 + 16;
   int y;
   for (;;) {
     fill(s);
-    if (s->over > 8) return 0;
+    if (s->p > s->stop) return FAILED;
+    /* the first symbol past every 16 bytes near the start, then past
+       every 256: tries that fall into step meet at the same ones */
+    if (s->p - 8 >= mark) {
+      uint64_t bit = (uint64_t)s->p * 8 - s->k;
+      size_t at = (size_t)(bit >> 3);
+      if (at >= mark) {
+        if (pass(w, bit, (unsigned)last, o, end, out)) return KNOWN;
+        mark = at - from < 256 ? at / 16 * 16 + 16 : at / 256 * 256 + 256;
+      }
+    }
     y = decode(s, L);
-    if (y < 0 || y > 285) return 0;
+    if (y < 0 || y > 285) return FAILED;
     if (y < 256) { o++; continue; }
     if (y == 256) break;
     y -= 257;
     d = LB[y] + take(s, LX[y]);
     /* 57 bits were there: 15 + 5 used, 15 + 13 to go */
     y = decode(s, D);
-    if (y < 0 || y > 29) return 0;
-    if (DB[y] + (uint64_t)take(s, DX[y]) > o) return 0;
+    if (y < 0 || y > 29) return FAILED;
+    if (DB[y] + (uint64_t)take(s, DX[y]) > o) return FAILED;
     o += d;
   }
   *out = o;
-  return 1;
+  return DONE;
 }
 
-typedef struct { Code L, D, FL, FD; int fixed; } Work;
-
-/* the length of the deflate stream at a[0], at most n bytes; 0: none.
-   *plain: the bytes it holds */
-static size_t stream(const uint8_t *a, size_t n, uint64_t *plain, Work *w) {
-  Bits s;
+/* the end of the deflate stream at a[from], at most n; 0: none. *plain:
+   the bytes it holds. b: where the reading got to */
+static size_t stream(const uint8_t *a, size_t n, size_t from, uint64_t *plain, Work *w, Bits *b) {
   uint8_t len[320];
   unsigned last, t, hl, hd, hc, i, v, r;
   uint64_t out = 0;
+  size_t end = 0;
   int y;
-  s.a = a; s.n = n; s.p = 0; s.b = 0; s.k = 0; s.over = 0;
+#define s (*b)
+  s.a = a; s.n = n; s.p = from; s.b = 0; s.k = 0;
+  s.stop = w->credit < n + 8 - from ? from + w->credit : n + 8;
   do {
     fill(&s);
-    if (s.over > 8) return 0;
+    if (s.p > s.stop) return 0;
+    if (out && pass(w, (uint64_t)s.p * 8 - s.k, 2, out, &end, plain)) return end;
     last = take(&s, 1);
     t = take(&s, 2);
     if (t == 3) return 0;
@@ -161,7 +260,7 @@ static size_t stream(const uint8_t *a, size_t n, uint64_t *plain, Work *w) {
       l = a[p] | (unsigned)a[p + 1] << 8;
       m = a[p + 2] | (unsigned)a[p + 3] << 8;
       if ((l ^ m) != 0xFFFF || l > n - p - 4) return 0;
-      s.p = p + 4 + l; s.b = 0; s.k = 0; s.over = 0;
+      s.p = p + 4 + l; s.b = 0; s.k = 0;
       out += l;
     } else if (t == 1) {
       if (!w->fixed) {
@@ -171,7 +270,9 @@ static size_t stream(const uint8_t *a, size_t n, uint64_t *plain, Work *w) {
         make(&w->FD, len, 32, 0); speed(&w->FD);
         w->fixed = 1;
       }
-      if (!symbols(&s, &w->FL, &w->FD, &out)) return 0;
+      y = symbols(&s, &w->FL, &w->FD, &out, w, (int)last, from, &end);
+      if (y == KNOWN) { *plain = out; return end; }
+      if (y == FAILED) return 0;
     } else {
       hl = take(&s, 5) + 257;
       hd = take(&s, 5) + 1;
@@ -186,7 +287,7 @@ static size_t stream(const uint8_t *a, size_t n, uint64_t *plain, Work *w) {
       i = 0;
       while (i < hl + hd) {
         fill(&s);
-        if (s.over > 8) return 0;
+        if (s.p > s.stop) return 0;
         y = slow(&s, &w->L);
         if (y < 0) return 0;
         if (y < 16) { len[i++] = (uint8_t)y; continue; }
@@ -203,7 +304,7 @@ static size_t stream(const uint8_t *a, size_t n, uint64_t *plain, Work *w) {
       if (len[256] == 0) return 0;
       if (!make(&w->D, len + hl, hd, 0) || !make(&w->L, len, hl, 0)) return 0;
       speed(&w->L); speed(&w->D);
-      if (!symbols(&s, &w->L, &w->D, &out)) return 0;
+      if (symbols(&s, &w->L, &w->D, &out, w, -1, from, &end) == FAILED) return 0;
     }
   } while (!last);
   *plain = out;
@@ -212,23 +313,28 @@ static size_t stream(const uint8_t *a, size_t n, uint64_t *plain, Work *w) {
     size_t used = s.p - s.k / 8;
     return used <= n ? used : 0;
   }
+#undef s
 }
 
-size_t pea_defl_work(void) { return sizeof(Work); }
+size_t pea_defl_work(size_t n) { return sizeof(Work) + places(n) * sizeof(Seen); }
 
 /* The first deflate stream of a[from..n) of at least min bytes that holds
    more bytes than it takes, by at least 1/32 without a zlib header before
    it (a stored block and a few codes after it are often no stream at all,
    and little gain when they are): 1, with where it starts, its length and the
-   bytes it holds; 0: none. work: pea_defl_work() bytes, zeros before the
-   first call. */
+   bytes it holds; 0: none. work: pea_defl_work(n) bytes, zeros before the
+   first call; the same a and n in all of them. */
 int pea_defl_next(const uint8_t *a, size_t n, size_t from, size_t min,
                   size_t *start, size_t *length, uint64_t *plain, void *work) {
+  Work *w = (Work *)work;
+  Bits s;
   size_t i, u;
   int zlib;
   uint64_t p = 0;
+  if (!w->mask) { w->mask = places(n) - 1; w->credit = CREDIT_MAX; }
   for (i = from; i < n && n - i >= min && n - i >= 5; i++) {
     unsigned b = a[i], t = (b >> 1) & 3;
+    if (w->credit < CREDIT_MAX) w->credit += CREDIT_BYTE;
     /* most places end here: no such block, or a header out of range */
     if (t == 3) continue;
     if (t == 0) {
@@ -238,11 +344,15 @@ int pea_defl_next(const uint8_t *a, size_t n, size_t from, size_t min,
     if (t == 2 && ((b >> 3) > 29 || (a[i + 1] & 31) > 29)) continue;
     zlib = i >= 2 && (a[i - 2] & 15) == 8 && a[i - 2] >> 4 <= 7 && !(a[i - 1] & 32) &&
            ((unsigned)a[i - 2] << 8 | a[i - 1]) % 31 == 0;
-    u = stream(a + i, n - i, &p, (Work *)work);
+    u = stream(a, n, i, &p, w, &s);
+    /* it failed for want of credit, not of sense */
+    settle(w, u != 0 || s.p <= s.stop || s.stop == n + 8, u, p);
+    if (u) u -= i;
     if (u >= min && u > 0 && p > (zlib ? u : u + u / 32)) {
       *start = i; *length = u; *plain = p;
       return 1;
     }
+    w->credit -= s.p - i < w->credit ? s.p - i : w->credit;
   }
   return 0;
 }
