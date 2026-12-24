@@ -181,16 +181,17 @@ BCJ2 (or BCJ) filter in front of PEA1, and PEA1 gets x86 code already
 transformed, with no executable left to find (the archive is still right,
 only PEA1 does nothing).
 
-Measured on 19/12/2026 with 7-Zip 25.01 on Linux (`-mx=9 -mmt=8`, solid),
-on copies of the executables under 4 MiB of PEA's benchmark sets, every
-file extracted and compared:
+Measured on 24/12/2026 with PEA 0.4.0 and 7-Zip 25.01 on Linux (`-mx=9
+-mmt=8`, solid; the machine busy, so the times are rough), on copies of the
+executables under 4 MiB of PEA's benchmark sets, every file extracted and
+compared:
 
 | set | 7-Zip + PEA1 (`-mf=off -m0=PEA1 -m1=LZMA2`) | 7-Zip alone (LZMA2, with its BCJ2) |
 |---|---|---|
-| 36 Linux ELF files, 33,183,464 bytes | 8,624,347 (18.6 s / 9.5 s) | **5,855,072** (6.6 s) |
-| 75 Windows files, 45,737,983 bytes | 20,614,974 (11.5 s) | **20,006,054** (6.1 s) |
+| 36 Linux ELF files, 33,183,464 bytes | 7,688,757 (35 s / 18 s) | **5,855,129** (10 s / 0.5 s) |
+| 72 Windows files, 42,782,698 bytes | 15,046,858 (29 s / 12 s) | **14,429,391** (9 s / 0.7 s) |
 
-The filter itself, on the same files one after another with text between
+The filter itself, in PEA 0.0.x, on a like set one after another with text between
 them, took every Linux file whole (33.2 MB to 8.6 MB of `.pea`), and 38 of
 the 75 Windows files whole or in part (the 37 others: NE, LX and DOS `MZ`
 files, which it does not take, two broken PEs and an HTML file); every stream
@@ -199,7 +200,7 @@ stream as the 64-bit one. PEA beats xz file by file (`less`: 79,270
 bytes against 89,900 for `xz --x86 -9e`), but in a solid archive LZMA2
 also finds what similar executables share (four MinGW binutils, the
 Akonadi agents), which a `.pea` hides: on such sets 7-Zip alone wins for
-now. PEA's model is early work (0.0.x).
+now.
 
 A stream a newer PEA wrote comes out of the plugin as "Unsupported Method"
 for the block's files, and damaged data as "Data Error". **The archive
