@@ -145,6 +145,21 @@ if [ "$(uname -s)" = Linux ] && [ -f /bin/ls ]; then LIBSET="$LIBSET /bin/ls"; f
 "$OUT/lib/test_lib$EXE" $LIBSET > "$OUT/lib/test.txt" \
   || { cat "$OUT/lib/test.txt"; echo "FAIL: libpea's test"; exit 1; }
 tail -3 "$OUT/lib/test.txt"
+# the library with little memory left: an error, never the end of the
+# process that loaded it (peareserve)
+rm -rf "$OUT/lowmem"; mkdir -p "$OUT/lowmem"; cp tests/samples/setup.bin "$OUT/lowmem/"
+case "$(uname -s) ${CC:-} $FPC" in
+  MINGW*|MSYS*|CYGWIN*)
+    ${CC:-cc} -O1 -static pas/tests/low_memory_win.c -o "$OUT/lowmem/low_memory.exe" -lpsapi
+    "$OUT/lowmem/low_memory.exe" "$LIBF" "$OUT/lowmem/setup.bin" 4 0 30000 1000 > "$OUT/lowmem/log" 2>&1 \
+      || { cat "$OUT/lowmem/log"; echo "FAIL: libpea with little memory"; exit 1; }
+    tail -1 "$OUT/lowmem/log" ;;
+  Linux*-m32*|Linux*i386*) echo "little memory: a 32-bit library, not tried (Python here is 64-bit)" ;;
+  Linux*)
+    python3 pas/tests/check_low_memory.py "$LIBF" 0 60000 2000 "$OUT/lowmem/setup.bin" > "$OUT/lowmem/log" 2>&1 \
+      || { cat "$OUT/lowmem/log"; echo "FAIL: libpea with little memory"; exit 1; }
+    tail -1 "$OUT/lowmem/log" ;;
+esac
 # 7-Zip 23 or later (not p7zip, whose IUnknown differs): a copy with the
 # plugin in its Codecs folder (the same word size as the library), an
 # archive written and extracted. Linux: 7-Zip's package; Windows: the

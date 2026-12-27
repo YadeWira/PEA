@@ -205,6 +205,7 @@ type
     outLen: SizeInt;
     expect: PByte;
     same: Boolean;
+    failOOM: Boolean;
     failMsg: string;
     procedure Execute; override;
   end;
@@ -214,7 +215,11 @@ begin
   try
     same := CmDecodeCheck(pipe^, outLen, expect);
   except
-    on e: Exception do begin same := False; failMsg := e.ClassName + ': ' + e.Message; end;
+    on e: Exception do begin
+      same := False;
+      failOOM := e is EOutOfMemory;
+      failMsg := e.ClassName + ': ' + e.Message;
+    end;
   end;
 end;
 
@@ -255,6 +260,7 @@ begin
           if not pipe.done then begin pipe.done := True; RTLEventSetEvent(pipe.ev); end;
           chk.Join;
         end;
+        if chk.failOOM then raise EOutOfMemory.Create(chk.failMsg);
         if chk.failMsg <> '' then raise Exception.Create('the model''s checker: ' + chk.failMsg);
         if not chk.same then raise ECmCheck.Create('the model''s stream does not decode back to its input');
         Result := CmPipeBytes(pipe);

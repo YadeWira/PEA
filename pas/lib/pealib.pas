@@ -25,7 +25,7 @@ library pea;
 
 uses
   {$ifdef unix}cthreads,{$endif}{$ifdef windows}peaheap,{$endif}
-  SysUtils, peacpu, peaformat, peapack, peasysinfo, peablocks;
+  SysUtils, peareserve, peacpu, peaformat, peapack, peasysinfo, peablocks;
 
 {$L peafilter.o}
 {$L pea7z.o}
@@ -83,6 +83,7 @@ type
     alloc: function(size: SizeUInt): Pointer; cdecl;
     release: procedure(p: Pointer); cdecl;
     threads: LongInt;
+    room: function: LongInt; cdecl;
   end;
   { 7-Zip's calling convention for its exports and interfaces }
   HRESULT = LongInt;
@@ -130,7 +131,13 @@ end;
 
 procedure HostRelease(p: Pointer); cdecl;
 begin
-  FreeMem(p);
+  FreeOrLater(p);
+end;
+
+{ pea7z.c asks it first in every call of 7-Zip's }
+function CallRoom: LongInt; cdecl;
+begin
+  Result := Ord(RoomForCall);
 end;
 
 { bytes -> a fresh buffer for the caller, nil when there is no memory; one
@@ -267,6 +274,7 @@ type
     head, count: Integer;
     stop, packing: Boolean;
     workers: array of TThreadID;
+    started: Integer;        { how many of them }
     function Take(out j: PJob): Boolean;
   end;
 
@@ -302,16 +310,50 @@ begin
   EnterCriticalSection(p.lock);
   p.stop := True;
   LeaveCriticalSection(p.lock);
-  for k := 0 to High(p.workers) do begin
+  for k := 0 to p.started - 1 do begin
     RTLEventSetEvent(p.work);
     WaitForThreadTerminate(p.workers[k], 0);
     {$ifdef windows}CloseThread(p.workers[k]);{$endif}
   end;
-  p.workers := nil;
+  p.started := 0;
+end;
+
+{ one more thread for the pool; False when the system has none to give, or
+  no memory for it (peareserve). Windows: created suspended, since it takes
+  its threadvars when it starts, and their room is held until then }
+function StartWorker(p: TPool): Boolean;
+var h, id: TThreadID; room: Pointer;
+begin
+  if not HoldRoom(room) then Exit(False);
+  h := TThreadID(0);
+  OurThread(True);
+  try
+    h := BeginThread(nil, DefaultStackSize, @PoolWorker, p, {$ifdef windows}4 { CREATE_SUSPENDED }{$else}0{$endif}, id);
+  except
+    on EOutOfMemory do h := TThreadID(0);
+  end;
+  OurThread(False);
+  Result := h <> TThreadID(0);
+  if Result then begin
+    ThreadBegun;
+    p.workers[p.started] := h;
+    Inc(p.started);
+  end;
+  ThreadStarting(room);
+  {$ifdef windows}if Result then ResumeThread(h);{$endif}
+  if Result then ThreadStarted;
+end;
+
+procedure FreePool(p: TPool);
+begin
+  if p.work <> nil then RTLEventDestroy(p.work);
+  if p.finished <> nil then RTLEventDestroy(p.finished);
+  DoneCriticalSection(p.lock);
+  p.Free;
 end;
 
 function OpenPool(threads, packing: LongInt): Pointer; cdecl;
-var p: TPool; k: Integer; id: TThreadID; h: TThreadID;
+var p: TPool; k: Integer;
 begin
   Result := nil;
   p := nil;
@@ -323,26 +365,16 @@ begin
     p.finished := RTLEventCreate;
     p.packing := packing <> 0;
     SetLength(p.queue, 64);
+    SetLength(p.workers, threads);
     { a thread the system refuses (a host at its limit): the pool goes on
       with the ones it gave; with none, no pool }
-    for k := 0 to threads - 1 do begin
-      h := BeginThread(@PoolWorker, p, id);
-      if h = TThreadID(0) then Break;
-      SetLength(p.workers, k + 1);
-      p.workers[k] := h;
-    end;
-    if Length(p.workers) = 0 then begin
-      RTLEventDestroy(p.work);
-      RTLEventDestroy(p.finished);
-      DoneCriticalSection(p.lock);
-      p.Free;
-      Exit(nil);
-    end;
-    Result := p;
+    for k := 1 to threads do
+      if not StartWorker(p) then Break;
+    if p.started = 0 then FreePool(p) else Result := p;
   except
     { the workers started before the failure: stopped, or they would wait
       on a pool nobody holds }
-    if p <> nil then StopWorkers(p);
+    if p <> nil then begin StopWorkers(p); FreePool(p); end;
     Result := nil;
   end;
 end;
@@ -352,7 +384,16 @@ var p: TPool;
 begin
   p := TPool(pool);
   EnterCriticalSection(p.lock);
-  if p.count = Length(p.queue) then SetLength(p.queue, 2 * Length(p.queue));
+  if p.count = Length(p.queue) then
+    try
+      SetLength(p.queue, 2 * Length(p.queue));
+    except
+      { no memory for a longer queue: this one here and now }
+      LeaveCriticalSection(p.lock);
+      RunJob(job^, p.packing);
+      InterLockedExchange(job^.done, 1);
+      Exit;
+    end;
   p.queue[p.count] := job;
   Inc(p.count);
   LeaveCriticalSection(p.lock);
@@ -370,10 +411,7 @@ var p: TPool;
 begin
   p := TPool(pool);
   StopWorkers(p);
-  RTLEventDestroy(p.work);
-  RTLEventDestroy(p.finished);
-  DoneCriticalSection(p.lock);
-  p.Free;
+  FreePool(p);
 end;
 
 function pea_version: PChar; cdecl;
@@ -385,8 +423,8 @@ end;
   and a large file's blocks also on up to threads - 1 more (peablocks):
   the same bytes with any count. out and outSize are pointers, not out
   parameters, so that a null one is an error and not a crash. }
-function pea_compress(input: PByte; size: SizeUInt; output: PPByte; outSize: PSizeUInt;
-                      threads: LongInt): LongInt; cdecl;
+function DoCompress(input: PByte; size: SizeUInt; output: PPByte; outSize: PSizeUInt;
+                    threads: LongInt): LongInt;
 var c: TBytes; spare: LongInt;
 begin
   if (output = nil) or (outSize = nil) then Exit(PEA_E_ARG);
@@ -408,8 +446,19 @@ begin
   CmBudget := nil;
 end;
 
-function pea_decompress(input: PByte; size: SizeUInt; output: PPByte; outSize: PSizeUInt;
-                        maxSize: SizeUInt; threads: LongInt): LongInt; cdecl;
+{ apart from DoCompress, whose arrays need the thread's threadvars before
+  its first line }
+function pea_compress(input: PByte; size: SizeUInt; output: PPByte; outSize: PSizeUInt;
+                      threads: LongInt): LongInt; cdecl;
+begin
+  if RoomForCall then Exit(DoCompress(input, size, output, outSize, threads));
+  if output <> nil then output^ := nil;
+  if outSize <> nil then outSize^ := 0;
+  Result := PEA_E_MEMORY;
+end;
+
+function DoDecompress(input: PByte; size: SizeUInt; output: PPByte; outSize: PSizeUInt;
+                      maxSize: SizeUInt; threads: LongInt): LongInt;
 var original: TBytes; cap, declared: QWord; spare: LongInt;
 begin
   if (output = nil) or (outSize = nil) then Exit(PEA_E_ARG);
@@ -429,14 +478,24 @@ begin
   CmBudget := nil;
 end;
 
+function pea_decompress(input: PByte; size: SizeUInt; output: PPByte; outSize: PSizeUInt;
+                        maxSize: SizeUInt; threads: LongInt): LongInt; cdecl;
+begin
+  if RoomForCall then Exit(DoDecompress(input, size, output, outSize, maxSize, threads));
+  if output <> nil then output^ := nil;
+  if outSize <> nil then outSize^ := 0;
+  Result := PEA_E_MEMORY;
+end;
+
 procedure pea_free(p: Pointer); cdecl;
 begin
-  FreeMem(p);
+  FreeOrLater(p);
 end;
 
 function pea_filter_encode(read: TReadFn; readCtx: Pointer; write: TWriteFn; writeCtx: Pointer;
                            threads: LongInt): LongInt; cdecl;
 begin
+  if not RoomForCall then Exit(PEA_E_MEMORY);
   try
     Result := peafilter_encode(read, readCtx, write, writeCtx, Threads1to64(threads));
   except
@@ -447,6 +506,7 @@ end;
 function pea_filter_decode(read: TReadFn; readCtx: Pointer; write: TWriteFn; writeCtx: Pointer;
                            threads: LongInt): LongInt; cdecl;
 begin
+  if not RoomForCall then Exit(PEA_E_MEMORY);
   try
     Result := peafilter_decode(read, readCtx, write, writeCtx, Threads1to64(threads));
   except
@@ -492,6 +552,7 @@ exports
   GetNumberOfMethods, GetMethodProperty, CreateDecoder, CreateEncoder, CreateObject, GetModuleProp;
 
 begin
+  InstallReserve({$ifdef windows}True{$endif});
   IsMultiThread := True;
   host.alloc := @HostAlloc;
   host.release := @HostRelease;
@@ -503,6 +564,7 @@ begin
   host7z.bstr := @MakeBstr;
   host7z.alloc := @HostAlloc;
   host7z.release := @HostRelease;
+  host7z.room := @CallRoom;
   { 7-Zip on 32 bits: fewer, each file's model takes up to about 150 MB
     (peacm's hashed tables follow the file's size) }
   host7z.threads := CpuCount;

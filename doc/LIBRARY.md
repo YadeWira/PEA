@@ -226,9 +226,19 @@ On Windows the library takes its memory from the process heap
 (`pas/peaheap.pas`, from PJA's `pjaheap.pas` by way of POA and PPA), not
 FreePascal's own: FreePascal 3.2.2's heap, in a DLL, deletes its lock when
 the thread that loaded the DLL ends, and 7-Zip's file manager loads its
-codecs from such a short-lived thread. With the memory gone it returns
-nil, never a runtime error. Each block has 16 bytes to spare after it, for
+codecs from such a short-lived thread. Each block has 16 bytes to spare after it, for
 FreePascal's reads a few bytes past the end of an array.
+
+A call that runs out of memory returns `PEA_E_MEMORY` and the next one,
+with memory again, works (`pas/peareserve.pas`, from PJA). Up to 0.4.0 it
+did not always: on Linux it could end the program that had loaded the
+library, and on Windows it called a good `.pea` damaged and could write
+past the end of a block in the process heap. The library keeps a small
+reserve for its exceptions, which need memory themselves, and before each
+call and each thread it looks whether there is room for one. So a call may
+now refuse with a few MB left where it would just have fitted, and a
+program that takes the last memory at that same moment can still get in
+between.
 
 How it is made: 7-Zip's interfaces are C++ classes with only virtual
 methods, which is a table of function pointers at the start of the object,
