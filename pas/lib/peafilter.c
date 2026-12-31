@@ -95,6 +95,8 @@ enum {
   AHEAD_BYTES = 64 << 20,       /* the files' bytes in the pool at most */
   IOBUF = 1 << 16,              /* the decoder's read buffer */
   MAX_PREPARED = 256 << 20,     /* the longest prepared .pea; past it, the file stays raw */
+  UPX_HEAD = 1024,              /* where a packed ELF file has UPX's mark */
+  UPX_TAIL = 4 << 20,           /* and how far past its headers' end UPX's header is looked for */
   AFTER_MAX = 64 << 20,         /* preparing: the bytes looked at after an executable, at most */
   AFTER_MIN = 256,              /* and at least */
   PREPARED_ALIGN = 16,          /* where a prepared .pea starts in the stream: peacodec's DATA_ALIGN */
@@ -377,8 +379,50 @@ static uint64_t macho_end(hr_t *r) {
    n bytes there (eof: no more will come): its length, EXT_NOT, or EXT_MORE
    when n bytes are not enough to tell. x keeps the end once the headers
    gave it, so that a long file's headers are read once. */
-typedef struct { int kind; uint64_t end; } ext_t;
-static void ext_start(ext_t *x, int kind) { x->kind = kind; x->end = 0; }
+typedef struct { int kind; uint64_t end, tail; } ext_t;
+static void ext_start(ext_t *x, int kind) { x->kind = kind; x->end = 0; x->tail = 0; }
+
+static int upx_mark(const uint8_t *p) { return p[0] == 'U' && p[1] == 'P' && p[2] == 'X' && p[3] == '!'; }
+
+/* UPX's header at p[0..36): its mark, a version and a format it has, and
+   its checksum */
+static int upx_header(const uint8_t *p) {
+  uint32_t sum = 0;
+  if (!upx_mark(p) || p[4] < 10 || p[4] > 20 || p[5] < 4) return 0;
+  for (int k = 4; k < 31; k++) sum += p[k];
+  return sum % 251 == p[31];
+}
+
+/* An ELF file UPX packed goes on past what its headers name: packed bytes
+   that are not loaded, then UPX's header and 4 bytes. Without them no
+   stream in it is found. When the mark is in the first UPX_HEAD bytes, the
+   header is looked for from the end up to UPX_TAIL bytes on, or to where
+   another ELF file starts; not there, the end stays. 0 when the n bytes
+   are not enough to tell. */
+static int upx_tail(const uint8_t *p, size_t n, int eof, ext_t *x) {
+  if (!x->tail) {
+    size_t head = x->end < UPX_HEAD ? (size_t)x->end : UPX_HEAD, k = 0;
+    if (n < head) return eof;
+    while (k + 4 <= head && !upx_mark(p + k)) k++;
+    if (k + 4 > head) { x->kind = 0; return 1; }
+    x->tail = x->end;
+  }
+  for (; x->tail < x->end + UPX_TAIL; x->tail++) {
+    if (x->tail + 36 > n) {
+      if (!eof) return 0;
+      break;
+    }
+    const uint8_t *q = p + x->tail;
+    if (q[0] == 0x7F && q[1] == 'E' && q[2] == 'L' && q[3] == 'F') break;
+    if (upx_header(q)) {
+      if (x->tail + 36 <= MAX_FILE) x->end = x->tail + 36;
+      break;
+    }
+  }
+  x->kind = 0;                                      /* told: not again */
+  return 1;
+}
+
 static ptrdiff_t exe_extent(const uint8_t *p, size_t n, int eof, ext_t *x) {
   if (!x->end) {
     hr_t r;
@@ -394,6 +438,7 @@ static ptrdiff_t exe_extent(const uint8_t *p, size_t n, int eof, ext_t *x) {
     if (end < MIN_FILE || end > MAX_FILE) return EXT_NOT;
     x->end = end;
   }
+  if (x->kind == K_ELF && x->end <= n && !upx_tail(p, n, eof, x)) return EXT_MORE;
   if (x->end <= n) return (ptrdiff_t)x->end;
   return eof ? EXT_NOT : EXT_MORE;
 }

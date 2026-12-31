@@ -8,7 +8,7 @@ program test_blocks;
 
 {$I pea.inc}
 
-uses {$ifdef unix}cthreads,{$endif} SysUtils, Classes, peacodec, peablocks;
+uses {$ifdef unix}cthreads,{$endif} SysUtils, Classes, peacodec, peablocks, peaupx;
 
 var failures: Integer = 0;
 
@@ -54,6 +54,33 @@ begin
   Result := nil;
   SetLength(Result, Length(v));
   for i := 0 to High(v) do Result[i] := v[i];
+end;
+
+{ n zeros packed as UPX does: a b_info, the stream, UPX's header }
+function UpxLike(n: SizeInt): TBytes;
+var plain, z, h: TBytes; k: Integer; sum: LongWord;
+  procedure Le(var t: TBytes; at: SizeInt; v: LongWord);
+  begin
+    t[at] := v and 255; t[at + 1] := (v shr 8) and 255;
+    t[at + 2] := (v shr 16) and 255; t[at + 3] := v shr 24;
+  end;
+begin
+  plain := nil; h := nil;
+  SetLength(plain, n);
+  if not UpxPack(2, 1, 0, @plain[0], n, z) then begin Check(False, 'UpxPack of zeros'); Exit(nil); end;
+  SetLength(h, 12);
+  Le(h, 0, n); Le(h, 4, Length(z)); h[8] := 2;
+  Result := Concat(h, z);
+  h := nil;
+  SetLength(h, 36);
+  h[0] := Ord('U'); h[1] := Ord('P'); h[2] := Ord('X'); h[3] := Ord('!');
+  h[4] := 13; h[5] := 22; h[6] := 2; h[7] := 1;
+  Le(h, 8, Adler32(plain, 0, n)); Le(h, 12, Adler32(z, 0, Length(z)));
+  Le(h, 16, n); Le(h, 20, Length(z));
+  sum := 0;
+  for k := 4 to 30 do Inc(sum, h[k]);
+  h[31] := sum mod 251;
+  Result := Concat(Result, h);
 end;
 
 procedure Save(const p: TBytes; const path: string);
@@ -199,6 +226,16 @@ begin
               1, 2, 1, 0, 0, 10, $FF, $FF, $FF, $FF, $FF, $FF, $FF, $FF, $7F,
               1, 2, 1, 0, 0, 10, 102, $40, 100, 0]);
   Check(TryDecode(d, 30) = nil, 'lengths that pass a QWord together');
+  { UPX streams that unpack to more than a decoder takes for a file this
+    small: left packed, and the file back; one that fits is opened }
+  for k := 0 to 3 do begin
+    if k = 3 then d := UpxLike(300000) else d := UpxLike(8 shl 20);
+    if k = 1 then pf := CodecEncode(d, st, cmFast)
+    else if k = 2 then pf := CodecEncode(d, st, cmPrepare)
+    else pf := CodecEncode(d, st);
+    Check(Same(CodecDecode(pf, 0, Length(d)), d), 'a UPX stream of zeros: back');
+    Check(st.Streams = Ord(k = 3), 'a UPX stream of zeros: opened when it fits');
+  end;
   Check(CodecEncode(a, st, cmPrepareData) = nil, 'prepared data: nothing without streams');
   if ParamCount >= 1 then Save(p3, ParamStr(1));
   Writeln('blocks: ', Length(a), ' -> ', Length(p3), ' B, ', GetTickCount64 - t, ' ms');

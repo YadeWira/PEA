@@ -338,6 +338,7 @@ var
   { the original, with its swapped regions put right }
   a: TBytes;
   swaps: TSwapRegions;
+  budget: QWord;
   ss: TUpxStreams;
   dr: TDeflRun;
   ds: array of TDeflSeg;
@@ -449,6 +450,35 @@ var
     AddPlain(q, p + len - q);
   end;
 
+  { the bound on what the streams hold unpacked, all together: what a
+    decoder takes (its data at most 64 times the file and 1 MiB) and, in a
+    prepared payload, PREP_* }
+  function StreamBudget: QWord;
+  var n: QWord;
+  begin
+    n := Length(a);
+    Result := 63 * n + 1024 * 1024;
+    if mode < cmPrepare then Exit;
+    if n >= PREP_TOTAL then Exit(0);
+    if Result > PREP_TIMES * n + PREP_MORE then Result := PREP_TIMES * n + PREP_MORE;
+    if Result > PREP_TOTAL - n then Result := PREP_TOTAL - n;
+  end;
+
+  { the UPX streams past the budget left packed; budget: what remains }
+  procedure LimitUpx;
+  var i, n: SizeInt;
+  begin
+    budget := StreamBudget;
+    n := 0;
+    for i := 0 to High(ss) do
+      if QWord(ss[i].ULen) <= budget then begin
+        Dec(budget, QWord(ss[i].ULen));
+        if n < i then ss[n] := ss[i];
+        Inc(n);
+      end;
+    SetLength(ss, n);
+  end;
+
   { the deflate streams outside UPX's that a recipe writes again, into ds }
   procedure FindDs;
   var i, k, p, cnt, lim, nb: SizeInt; held, total, most: QWord;
@@ -476,11 +506,7 @@ var
       { the bound on what is held, before anything is }
       total := 0;
       most := DEFL_TOTAL;
-      if mode >= cmPrepare then begin
-        most := PREP_TIMES * QWord(Length(a)) + PREP_MORE;
-        if QWord(Length(a)) >= PREP_TOTAL then most := 0
-        else if most > PREP_TOTAL - QWord(Length(a)) then most := PREP_TOTAL - QWord(Length(a));
-      end;
+      if most > budget then most := budget;
       for i := 0 to cnt - 1 do
         if (dr.found[i].Plain > QWord(DEFL_EXPAND) * QWord(dr.found[i].Len)) or
            (total + dr.found[i].Plain > most) then dr.skip[i] := True
@@ -522,6 +548,7 @@ begin
     for i := 0 to High(swaps) do SwapPairs(a, swaps[i].First, swaps[i].Len);
   end;
   ss := UpxFindStreams(a);
+  LimitUpx;
   FindDs;
   if (mode = cmPrepareData) and (ss = nil) and (nds = 0) then Exit;
   b.d := nil; b.n := 0;

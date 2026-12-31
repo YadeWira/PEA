@@ -456,6 +456,43 @@ static void made(const char *name, unsigned char *x, size_t n, size_t extent) {
   free(t);
 }
 
+/* an ELF file as UPX leaves it: its mark near the start, and past what the
+   headers name packed bytes, its header and 4 bytes. The filter takes all
+   of it; without a header that holds, or with another ELF file before it,
+   what the headers name */
+static void upx_elf(void) {
+  size_t xn, ext, before, first;
+  unsigned char *x = make_elf(&xn, &ext);
+  size_t gap = 5000, whole = ext + gap + 36, n = whole + 300;
+  unsigned char *t = malloc(n), *h = t + ext + gap;
+  memcpy(t, x, ext);
+  memcpy(t + 0x60, "UPX!", 4);
+  fill_code(t + ext, gap, 17);
+  for (size_t k = whole; k < n; k++) t[k] = (unsigned char)('a' + k % 26);
+  memset(h, 0, 36);
+  memcpy(h, "UPX!\15\26\16\12", 8);
+  for (int k = 8; k < 31; k++) h[k] = (unsigned char)(k * 9);
+  unsigned sum = 0;
+  for (int k = 4; k < 31; k++) sum += h[k];
+  h[31] = (unsigned char)(sum % 251);
+  static const size_t steps[] = {1 << 20, 4096, 7, 1};
+  dst_t e = {0}, f = {0};
+  for (int k = 0; k < 4; k++) {
+    dst_t g = {0};
+    check(filter_round(t, n, steps[k], 1 + k, &g), "UPX's ELF: back", "");
+    check(records(g.d, g.n, &before, &first) == 1 && first == whole, "UPX's ELF: taken with its tail", "");
+    if (!k) e = g;
+    else { check(g.n == e.n && !memcmp(g.d, e.d, e.n), "UPX's ELF: the same stream whatever the reads", ""); free(g.d); }
+  }
+  h[31] ^= 1;
+  check(filter_round(t, n, 4096, 2, &f) && records(f.d, f.n, &before, &first) == 1 && first == ext, "UPX's ELF: a header that does not hold", "");
+  free(f.d); memset(&f, 0, sizeof f);
+  h[31] ^= 1;
+  memcpy(t + ext + 100, "\177ELF", 4);
+  check(filter_round(t, n, 4096, 2, &f) && records(f.d, f.n, &before, &first) == 1 && first == ext, "UPX's ELF: another file before the header", "");
+  free(f.d); free(e.d); free(t); free(x);
+}
+
 /* an installer: an executable, then d, which holds deflate streams. Prepared,
    both are records; at the other levels d is raw. The same stream whatever
    the reads and the threads, and back; with every cut and some damage, no
@@ -505,7 +542,7 @@ int main(int argc, char **argv) {
     size_t n;
     unsigned char *d = slurp(argv[a], &n);
     if (!d) { check(0, "read", argv[a]); continue; }
-    if (strstr(argv[a], "setup.bin")) { installer(d, n); setup = 1; }
+    if (strstr(argv[a], "setup.bin")) { installer(d, n); upx_elf(); setup = 1; }
     void *p = 0, *back = 0;
     size_t pn = 0, bn = 0;
     int r = pea_compress(d, n, &p, &pn, 2);
