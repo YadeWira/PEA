@@ -534,9 +534,10 @@ INL void buckets(cmx *m, u32 c0) {
 
 INL int norm_dec(cmx *m) {
   if (m->ip == m->iend) {
-    size_t k = m->eof ? 0 : m->refill(m->ctx, &m->ip);
-    if (k == 0) { m->eof++; return 0; }
-    m->iend = m->ip + k;
+    const u8 *p = 0;
+    size_t k = m->eof ? 0 : m->refill(m->ctx, &p);
+    if (k == 0) { m->eof++; return 0; }     /* ip and iend stay the same: at the end */
+    m->ip = p; m->iend = p + k;
   }
   return *m->ip++;
 }

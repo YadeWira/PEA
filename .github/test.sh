@@ -110,7 +110,7 @@ cmp -s tests/arch/a64.elf "$D/x/a64.elf" || { echo "FAIL: the ARM64 program does
 echo "an ARM64 program comes back"
 # the same program for x86-64 (ELF) and 32-bit x86 (PE): their code filters
 # and models, with -m1 too; and as 0.6.0 packed them
-for n in x64.elf x86.exe; do
+for n in x64.elf x86.pe; do
   "$OUT/pea" a -q --no-sync "tests/arch/$n" -o "$D/$n.pea"
   "$OUT/pea" a -m1 -q --no-sync "tests/arch/$n" -o "$D/$n.m1.pea"
   for p in "$D/$n.pea" "$D/$n.m1.pea" "tests/compat/$n.0.6.0.pea"; do

@@ -140,9 +140,9 @@ of the same kind as version 2, below, with:
 
 For 32-bit x86 the parser works in 32-bit mode; for ARM64, twelve contexts
 are of the 4-byte instruction and the three before it. It is in C, with
-SSE2, NEON and plain paths that give the same bytes, and runs at about the
-speed of version 2 with twice the contexts, in about 150 MB of memory for
-a block of 8 MiB.
+SSE2, NEON and plain paths that give the same bytes. With more than twice
+the contexts it takes 15 to 35% longer than version 2, and about 150 MB of
+memory for a block of 8 MiB.
 
 **`peacm`** (versions 1 and 2, which only open older files) codes the data one bit at a time with a binary arithmetic
 coder (32-bit, carryless, 12-bit probabilities). Each bit's probability
