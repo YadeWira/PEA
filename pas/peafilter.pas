@@ -26,7 +26,7 @@ unit peafilter;
 
 interface
 
-uses SysUtils;
+uses SysUtils, peacm;
 
 type
   TFilter = record
@@ -37,6 +37,8 @@ type
 
 const
   FILTER_ARM64 = 3;       { W of an ARM64 code region }
+  FILTER_X64 = 5;         { of x86-64 code }
+  FILTER_X86 = 6;         { of 32-bit x86 code }
 
 { The filters for the tables (and ARM64 code) of a, by its headers: in a's
   own offsets, sorted and not overlapping. }
@@ -45,6 +47,13 @@ function FindFilters(const a: TBytes): TFilters;
 { Whether a's headers say it holds ARM64 code and no other: ELF, PE, Mach-O
   (thin, or universal with only ARM64 inside). }
 function Arm64Only(const a: TBytes): Boolean;
+
+{ Whether a's headers say its code is 32-bit x86 (or 16-bit: an MZ that is
+  no PE), rather than x86-64 or something else. }
+function X86Code32(const a: TBytes): Boolean;
+
+{ Whether f is one of the x86 code filters: E8/E9 leaves its region alone. }
+function IsX86Filter(const f: TFilter): Boolean; inline;
 
 { Whether w, s, r are a filter the format allows. }
 function FilterValid(w, s, r: Integer): Boolean;
@@ -59,13 +68,22 @@ const
   MIN_REGION = 64;        { below it a filter costs more than it gives }
   MAX_SECTIONS = 65535;
   EM_AARCH64 = 183;            { ELF e_machine }
+  EM_386 = 3;
+  EM_X86_64 = 62;
   PE_ARM64 = $AA64;            { PE Machine }
+  PE_I386 = $14C;
+  PE_AMD64 = $8664;
   MACHO_64 = $FEEDFACF;
   CPU_ARM64 = $0100000C;       { Mach-O cputype }
 
+function IsX86Filter(const f: TFilter): Boolean; inline;
+begin
+  Result := (f.W = FILTER_X64) or (f.W = FILTER_X86);
+end;
+
 function FilterValid(w, s, r: Integer): Boolean;
 begin
-  if w = FILTER_ARM64 then Exit((s = 0) and (r = 0));
+  if (w = FILTER_ARM64) or (w = FILTER_X64) or (w = FILTER_X86) then Exit((s = 0) and (r = 0));
   if not ((w = 0) or (w = 1) or (w = 2) or (w = 4) or (w = 8)) then Exit(False);
   if (w = 0) and (s <> 0) then Exit(False);
   if (w > 0) and ((s < 1) or (s > 255)) then Exit(False);
@@ -158,6 +176,7 @@ end;
 procedure FilterForward(var d: TBytes; const f: TFilter);
 begin
   if f.W = FILTER_ARM64 then begin Arm64(d, f.First, f.Len, True); Exit; end;
+  if IsX86Filter(f) then begin X86Filter(d, f.First, f.Len, f.W = FILTER_X86, False); Exit; end;
   if f.W > 0 then Delta(d, f.First, f.Len, f.W, f.S, True);
   if f.R > 0 then Columns(d, f.First, f.Len, f.R, True);
 end;
@@ -165,6 +184,7 @@ end;
 procedure FilterBackward(var d: TBytes; const f: TFilter);
 begin
   if f.W = FILTER_ARM64 then begin Arm64(d, f.First, f.Len, False); Exit; end;
+  if IsX86Filter(f) then begin X86Filter(d, f.First, f.Len, f.W = FILTER_X86, True); Exit; end;
   if f.R > 0 then Columns(d, f.First, f.Len, f.R, False);
   if f.W > 0 then Delta(d, f.First, f.Len, f.W, f.S, False);
 end;
@@ -228,6 +248,9 @@ begin
     { ARM64 code: SHT_PROGBITS with SHF_EXECINSTR }
     if is64 and (typ = 1) and (At(a, 18, 2) = EM_AARCH64) and (At(a, h + 8, 8) and 4 <> 0) then
       Add(list, a, off, size, FILTER_ARM64, 0, 0);
+    if (typ = 1) and (At(a, h + 8, 4) and 4 <> 0) then
+      if is64 and (At(a, 18, 2) = EM_X86_64) then Add(list, a, off, size, FILTER_X64, 0, 0)
+      else if not is64 and (At(a, 18, 2) = EM_386) then Add(list, a, off, size, FILTER_X86, 0, 0);
     case typ of
       4:  { SHT_RELA: offset and addend each against the record before }
         if is64 then Add(list, a, off, size, 4, 6, 24) else Add(list, a, off, size, 4, 3, 12);
@@ -248,13 +271,14 @@ begin
 end;
 
 procedure FindPe(const a: TBytes; var list: TFilters);
-var pe, num, opt, h, size, off: QWord; i: SizeInt; arm: Boolean;
+var pe, num, opt, h, size, off, vsize, machine: QWord; i: SizeInt; arm: Boolean;
 begin
   if Length(a) < 64 then Exit;
   pe := At(a, 60, 4);
   if At(a, pe, 4) <> $4550 then Exit;                     { "PE\0\0" }
   num := At(a, pe + 6, 2);
-  arm := At(a, pe + 4, 2) = PE_ARM64;
+  machine := At(a, pe + 4, 2);
+  arm := machine = PE_ARM64;
   opt := At(a, pe + 20, 2);
   if num = 0 then Exit;
   for i := 0 to SizeInt(num) - 1 do begin
@@ -264,6 +288,13 @@ begin
     off := At(a, h + 20, 4);
     { ARM64 code: IMAGE_SCN_MEM_EXECUTE }
     if arm and (At(a, h + 36, 4) and $20000000 <> 0) then Add(list, a, off, size, FILTER_ARM64, 0, 0);
+    { x86 code: IMAGE_SCN_CNT_CODE; what the section uses, not the padding }
+    if At(a, h + 36, 4) and $20 <> 0 then begin
+      vsize := At(a, h + 8, 4);
+      if (vsize = 0) or (vsize > size) then vsize := size;
+      if machine = PE_AMD64 then Add(list, a, off, vsize, FILTER_X64, 0, 0)
+      else if machine = PE_I386 then Add(list, a, off, vsize, FILTER_X86, 0, 0);
+    end;
     { ".reloc": blocks of 2-byte offsets that grow }
     if (At(a, h, 4) = $6C65722E) and (At(a, h + 4, 4) = $636F) then
       Add(list, a, off, size, 2, 1, 0);
@@ -334,6 +365,17 @@ begin
     for i := 0 to n - 1 do
       if AtBE(a, 8 + 20 * i) <> CPU_ARM64 then Result := False;
   end;
+end;
+
+function X86Code32(const a: TBytes): Boolean;
+var pe: QWord;
+begin
+  if Length(a) < 64 then Exit(False);
+  if (a[0] = $7F) and (a[1] = Ord('E')) and (a[2] = Ord('L')) and (a[3] = Ord('F')) then
+    Exit((a[4] = 1) and (At(a, 18, 2) = EM_386));
+  if (a[0] <> Ord('M')) or (a[1] <> Ord('Z')) then Exit(False);
+  pe := At(a, 60, 4);
+  Result := (At(a, pe, 4) <> $4550) or (At(a, pe + 4, 2) = PE_I386);
 end;
 
 function FindFilters(const a: TBytes): TFilters;

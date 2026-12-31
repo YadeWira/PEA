@@ -22,6 +22,34 @@ begin
   Result := SizeInt((seed shr 8) mod QWord(n));
 end;
 
+{ x86 code, real and not: bytes with many of the opcodes that have 32-bit
+  fields, in both modes, at any offset; and what the filter does to a CALL }
+procedure X86;
+const OPS: array[0..15] of Byte = ($E8, $E9, $0F, $84, $48, $8B, $05, $8D, $C7, $80, $66, $C4, $E2, $67, $24, $F7);
+var a, b: TBytes; n, i, t: SizeInt; f: TFilter;
+begin
+  for t := 1 to 4000 do begin
+    n := 1 + Rnd(400);
+    a := nil; SetLength(a, n + 40);
+    for i := 0 to High(a) do if Rnd(3) = 0 then a[i] := Rnd(256) else a[i] := OPS[Rnd(16)];
+    b := Copy(a);
+    f.First := Rnd(40); f.Len := n; f.S := 0; f.R := 0;
+    if Odd(t) then f.W := FILTER_X64 else f.W := FILTER_X86;
+    FilterForward(b, f);
+    for i := 0 to f.First - 1 do if a[i] <> b[i] then Check(False, 'x86: a byte before the region');
+    for i := f.First + n to High(a) do if a[i] <> b[i] then Check(False, 'x86: a byte after the region');
+    FilterBackward(b, f);
+    Check(CompareMem(@a[0], @b[0], Length(a)), 'x86 round trip');
+  end;
+  { at 16, call +$100: to 16 + 5 + $100 = $115, high byte first }
+  a := nil; SetLength(a, 32);
+  for i := 0 to 31 do a[i] := $90;
+  a[16] := $E8; a[17] := 0; a[18] := 1; a[19] := 0; a[20] := 0;
+  f.First := 8; f.Len := 24; f.W := FILTER_X64;
+  FilterForward(a, f);
+  Check((a[17] = 0) and (a[18] = 0) and (a[19] = 1) and (a[20] = $15), 'a call''s address');
+end;
+
 procedure RoundTrips;
 const WS: array[0..4] of Integer = (0, 1, 2, 4, 8);
 var t, i, n: SizeInt; a, b: TBytes; f: TFilter;
@@ -42,6 +70,9 @@ begin
     Check(CompareMem(@a[0], @b[0], n), 'round trip w=' + IntToStr(f.W) + ' s=' + IntToStr(f.S) + ' r=' + IntToStr(f.R));
   end;
   Check(not FilterValid(3, 1, 0), 'ARM64 code with a stride');
+  Check(FilterValid(FILTER_X64, 0, 0) and FilterValid(FILTER_X86, 0, 0), 'x86 code');
+  Check(not FilterValid(FILTER_X64, 1, 0) and not FilterValid(FILTER_X86, 0, 8), 'x86 code with a stride or records');
+  X86;
   Check(FilterValid(FILTER_ARM64, 0, 0), 'ARM64 code');
   { ARM64 code: any bytes come back, BL and ADRP among them, at any place }
   for t := 1 to 3000 do begin

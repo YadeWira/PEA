@@ -21,6 +21,9 @@
   hashed contexts adapt fastest (executables change a lot from one part
   to the next).
 
+  That is versions 1 and 2, which open the files of PEA 0.0.1 to 0.6.0;
+  version 3 is in C, in peacmx.c, and this unit is its door too.
+
   SPDX-License-Identifier: MIT }
 unit peacm;
 
@@ -40,6 +43,11 @@ const
   { version 2 for ARM64 code as peafilter writes it (opcode byte first):
     contexts by the 4-byte instruction in place of the x86 ones }
   CM_V2A64 = 3;
+  { version 3 (peacmx.c), what is written since 0.7.0: for x86-64 code, for
+    32-bit x86 code, for ARM64 code }
+  CM_V3 = 4;
+  CM_V3X86 = 5;
+  CM_V3A64 = 6;
 
 function CmCompress(const src: TBytes; first, len: SizeInt; ver: Integer): TBytes;
 
@@ -60,7 +68,7 @@ type
     done: Boolean;             { the encoder has finished: count is final }
     ev: PRTLEvent;             { set at each hand-over and at the end }
     written: SizeInt;          { the encoder's own count }
-    ver: Integer;              { CM_V1 or CM_V2, for both ends }
+    ver: Integer;              { CM_*, for both ends }
   end;
 
 { The CM stream of src[first..first+len) into pipe (CmPipeInit first);
@@ -84,7 +92,94 @@ function CmPipeBytes(const pipe: TCmPipe): TBytes;
 procedure E8E9Encode(var b: TBytes; first, len: SizeInt);
 procedure E8E9Decode(var b: TBytes; first, len: SizeInt);
 
+{ The x86 code filter (peacmx.c) over b[first..first+len): calls, jumps and,
+  in 64-bit code, operands relative to RIP get addresses (from positions in
+  b), and every 32-bit field its high byte first. }
+procedure X86Filter(var b: TBytes; first, len: SizeInt; code32, back: Boolean);
+
 implementation
+
+{ ------------------------------------------------------ version 3 (in C) }
+
+{$L peacmx.o}
+type
+  TCmxRefill = function(ctx: Pointer; out p: PByte): SizeUInt; cdecl;
+
+function pea_cmx_size(n: SizeUInt): SizeUInt; cdecl; external;
+function pea_cmx_init(mem: Pointer; n: SizeUInt; arch: LongInt): Pointer; cdecl; external;
+function pea_cmx_encode(m: Pointer; h: PByte; cnt: SizeUInt; last: LongInt; outp: PByte): SizeUInt; cdecl; external;
+procedure pea_cmx_open(m: Pointer; refill: TCmxRefill; ctx: Pointer); cdecl; external;
+function pea_cmx_decode(m: Pointer; h: PByte; check: LongInt): LongInt; cdecl; external;
+procedure pea_x86_filter(b: PByte; n: SizeUInt; base: LongWord; m32, back: LongInt); cdecl; external;
+
+const
+  { bytes coded at a time, and the room their stream may take }
+  CMX_STEP = 4096;
+  CMX_ROOM = CMX_STEP * 12 + 16;
+
+procedure X86Filter(var b: TBytes; first, len: SizeInt; code32, back: Boolean);
+begin
+  if len > 0 then pea_x86_filter(@b[first], len, LongWord(first and $FFFFFFFF), Ord(code32), Ord(back));
+end;
+
+{ a stream in memory, given whole }
+type
+  TCmxBytes = record
+    p: PByte;
+    n: SizeUInt;
+  end;
+  PCmxBytes = ^TCmxBytes;
+
+function RefillBytes(ctx: Pointer; out p: PByte): SizeUInt; cdecl;
+begin
+  p := PCmxBytes(ctx)^.p;
+  Result := PCmxBytes(ctx)^.n;
+  PCmxBytes(ctx)^.n := 0;
+end;
+
+function CmxCompress(const src: TBytes; first, len: SizeInt; ver: Integer): TBytes;
+var mem, m: Pointer; i, k, n: SizeInt;
+begin
+  Result := nil;
+  if len = 0 then Exit;
+  GetMem(mem, pea_cmx_size(len));
+  if mem = nil then raise EOutOfMemory.Create('no memory for the model');
+  try
+    m := pea_cmx_init(mem, len, ver - CM_V3);
+    SetLength(Result, len div 2 + CMX_ROOM);
+    i := 0; n := 0;
+    while i < len do begin
+      k := len - i;
+      if k > CMX_STEP then k := CMX_STEP;
+      if Length(Result) - n < CMX_ROOM then SetLength(Result, Length(Result) + Length(Result) div 2 + CMX_ROOM);
+      Inc(n, pea_cmx_encode(m, @src[first], k, Ord(i + k = len), @Result[n]));
+      Inc(i, k);
+    end;
+    SetLength(Result, n);
+  finally
+    FreeMem(mem);
+  end;
+end;
+
+function CmxDecompress(const c: TBytes; first, clen, outLen: SizeInt; ver: Integer): TBytes;
+var mem, m: Pointer; s: TCmxBytes;
+begin
+  Result := nil;
+  SetLength(Result, outLen);
+  if outLen = 0 then Exit;
+  GetMem(mem, pea_cmx_size(outLen));
+  if mem = nil then raise EOutOfMemory.Create('no memory for the model');
+  try
+    m := pea_cmx_init(mem, outLen, ver - CM_V3);
+    s.p := nil; s.n := 0;
+    if clen > 0 then begin s.p := @c[first]; s.n := clen; end;
+    pea_cmx_open(m, @RefillBytes, @s);
+    { a stream that ends too soon leaves the rest as zeros }
+    pea_cmx_decode(m, @Result[0], 0);
+  finally
+    FreeMem(mem);
+  end;
+end;
 
 { ------------------------------------------------------------ squash/stretch }
 
@@ -537,6 +632,7 @@ var
   end;
 
 begin
+  if ver >= CM_V3 then Exit(CmxCompress(src, first, len, ver));
   ModelInit(m, len, ver);
   ModelByteContexts(m);
   outb := nil; n := 0;
@@ -581,6 +677,7 @@ var
   end;
 
 begin
+  if ver >= CM_V3 then Exit(CmxDecompress(c, first, clen, outLen, ver));
   Result := nil;
   SetLength(Result, outLen);
   ModelInit(m, outLen, ver);
@@ -655,6 +752,90 @@ begin
   RTLEventSetEvent(pipe.ev);
 end;
 
+procedure CmxCompressPipe(const src: TBytes; first, len: SizeInt; var pipe: TCmPipe);
+var mem, m, room: Pointer; i, k, n, p, q, ci: SizeInt;
+begin
+  mem := nil; room := nil;
+  try
+    GetMem(mem, pea_cmx_size(len));
+    GetMem(room, CMX_ROOM);
+    if (mem = nil) or (room = nil) then raise EOutOfMemory.Create('no memory for the model');
+    m := pea_cmx_init(mem, len, pipe.ver - CM_V3);
+    i := 0;
+    while i < len do begin
+      k := len - i;
+      if k > CMX_STEP then k := CMX_STEP;
+      n := pea_cmx_encode(m, @src[first], k, Ord(i + k = len), room);
+      Inc(i, k);
+      p := 0;
+      while p < n do begin
+        ci := pipe.written shr PIPE_CHUNK_BITS;
+        q := pipe.written and (PIPE_CHUNK - 1);
+        if q = 0 then begin
+          if ci > High(pipe.chunks) then raise Exception.Create('CmCompressPipe: the stream outgrew its bound');
+          pipe.chunks[ci] := GetMem(PIPE_CHUNK);
+          if pipe.chunks[ci] = nil then raise EOutOfMemory.Create('no memory for the model''s stream');
+        end;
+        k := PIPE_CHUNK - q;
+        if k > n - p then k := n - p;
+        Move((PByte(room) + p)^, pipe.chunks[ci][q], k);
+        Inc(pipe.written, k);
+        Inc(p, k);
+      end;
+      PipeHandOver(pipe, i = len);
+    end;
+  finally
+    if room <> nil then FreeMem(room);
+    if mem <> nil then FreeMem(mem);
+  end;
+end;
+
+{ the pipe, read as the encoder fills it }
+type
+  TCmxPipeRead = record
+    pipe: ^TCmPipe;
+    rp, avail: SizeInt;
+    fin: Boolean;
+  end;
+  PCmxPipeRead = ^TCmxPipeRead;
+
+function RefillPipe(ctx: Pointer; out p: PByte): SizeUInt; cdecl;
+var n: SizeInt;
+begin
+  with PCmxPipeRead(ctx)^ do begin
+    while rp >= avail do begin
+      if fin then begin p := nil; Exit(0); end;
+      RTLEventResetEvent(pipe^.ev);
+      fin := pipe^.done;
+      ReadBarrier;
+      avail := pipe^.count;
+      ReadBarrier;
+      if (rp >= avail) and not fin then RTLEventWaitFor(pipe^.ev);
+    end;
+    p := pipe^.chunks[rp shr PIPE_CHUNK_BITS] + (rp and (PIPE_CHUNK - 1));
+    n := PIPE_CHUNK - (rp and (PIPE_CHUNK - 1));
+    if n > avail - rp then n := avail - rp;
+    Inc(rp, n);
+    Result := n;
+  end;
+end;
+
+function CmxDecodeCheck(var pipe: TCmPipe; outLen: SizeInt; expect: PByte): Boolean;
+var mem, m: Pointer; r: TCmxPipeRead;
+begin
+  GetMem(mem, pea_cmx_size(outLen));
+  if mem = nil then raise EOutOfMemory.Create('no memory for the model');
+  try
+    m := pea_cmx_init(mem, outLen, pipe.ver - CM_V3);
+    r := Default(TCmxPipeRead);
+    r.pipe := @pipe;
+    pea_cmx_open(m, @RefillPipe, @r);
+    Result := pea_cmx_decode(m, expect, 1) <> 0;
+  finally
+    FreeMem(mem);
+  end;
+end;
+
 procedure CmCompressPipe(const src: TBytes; first, len: SizeInt; var pipe: TCmPipe);
 var
   m: TModel;
@@ -681,6 +862,7 @@ var
   end;
 
 begin
+  if pipe.ver >= CM_V3 then begin CmxCompressPipe(src, first, len, pipe); Exit; end;
   ModelInit(m, len, pipe.ver);
   ModelByteContexts(m);
   cur := nil; next := PIPE_HANDOVER;
@@ -732,6 +914,7 @@ var
   end;
 
 begin
+  if pipe.ver >= CM_V3 then Exit(CmxDecodeCheck(pipe, outLen, expect));
   Result := False;
   ModelInit(m, outLen, pipe.ver);
   ModelByteContexts(m);

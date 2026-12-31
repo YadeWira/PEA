@@ -1,5 +1,5 @@
 { The model's data in blocks (peablocks, the codec's model 2): with the
-  block target made small (1 MiB) so that a test file of 2 MB has two
+  block target made small (1 MiB) so that a test file of 1.2 MB has two
   blocks. The same payload with no thread to borrow and with three; back
   byte for byte; damage to the block table refused, a damaged block never
   a fault. Writes the payload to the file given, for hash.txt (the same on
@@ -8,7 +8,7 @@ program test_blocks;
 
 {$I pea.inc}
 
-uses {$ifdef unix}cthreads,{$endif} SysUtils, Classes, peacodec, peablocks, peaupx;
+uses {$ifdef unix}cthreads,{$endif} SysUtils, Classes, peacodec, peablocks, peaupx, peacm;
 
 var failures: Integer = 0;
 
@@ -94,6 +94,39 @@ begin
   end;
 end;
 
+
+function TryDecode(const p: TBytes; cap: QWord): TBytes; forward;
+
+{ the model's versions one by one: back, the same stream from the pipe with
+  a checker on another thread, and a stream cut or damaged gives bytes of
+  the right length, soon }
+procedure Versions(const a: TBytes);
+const SIZES: array[0..5] of SizeInt = (1, 3, 17, 4096, 4097, 20000);
+var ver: Integer; n: SizeInt; d, c, x: TBytes; spare: LongInt; t: QWord;
+begin
+  for ver in [CM_V1, CM_V2, CM_V2A64, CM_V3, CM_V3X86, CM_V3A64] do
+    for n in SIZES do begin
+      d := Copy(a, 1000, n);
+      CmBudget := nil;
+      c := CmCompressChecked(d, 0, n, ver);
+      Check(Same(CmDecompress(c, 0, Length(c), n, ver), d), 'version ' + IntToStr(ver) + ' back');
+      spare := 1; CmBudget := @spare;
+      Check(Same(CmCompressChecked(d, 0, n, ver), c), 'version ' + IntToStr(ver) + ': the same with a checker');
+      CmBudget := nil;
+      if ver < CM_V3 then Continue;
+      x := CmDecompress(c, 0, Length(c) div 2, n, ver);
+      Check(Length(x) = n, 'version 3, cut: the length');
+      c[Length(c) div 2] := c[Length(c) div 2] xor 4;
+      x := CmDecompress(c, 0, Length(c), n, ver);
+      Check(Length(x) = n, 'version 3, damaged: the length');
+    end;
+  { a few bytes that promise 64 MiB: the decoder stops where they end }
+  c := nil; SetLength(c, 20);
+  t := GetTickCount64;
+  x := CmDecompress(c, 0, 20, 64 shl 20, CM_V3);
+  Check((Length(x) = 64 shl 20) and (GetTickCount64 - t < 20000), 'version 3: a short stream for long data ends soon');
+end;
+
 { CodecDecode of p: the bytes, or nil when it refused (ECodec) }
 function TryDecode(const p: TBytes; cap: QWord): TBytes;
 begin
@@ -112,8 +145,9 @@ var
   t: QWord;
 begin
   CmBlockTarget := CM_BLOCK_MIN;
-  a := Data(2000000);
+  a := Data(1200000);
   t := GetTickCount64;
+  Versions(a);
   { no thread to borrow }
   CmBudget := nil;
   p1 := CodecEncode(a, st);
@@ -155,11 +189,17 @@ begin
   back := CodecDecode(p3, 0, QWord(Length(a)));
   Check(Same(back, a), 'back byte for byte (no thread)');
   { damage: the payload is: varint 1 (one segment), kind 0, varint len (3 bytes
-    for 2000000), model, varint data length (3 bytes), varint block
+    for 1200000), model, varint data length (3 bytes), varint block
     size (3 bytes), then the blocks' lengths }
-  Check((p3[0] = 1) and (p3[1] = 0) and (p3[5] = $40 + 2), 'the payload starts as expected');
+  Check((p3[0] = 1) and (p3[1] = 0) and (p3[5] = $50 + 2), 'the payload starts as expected');
   d := Copy(p3); d[5] := $40 + 5;
   Check(TryDecode(d, Length(a)) = nil, 'an unknown model refused');
+  { version 3's bits where they do not belong: without the 64, for 32-bit
+    x86 without version 3 or with ARM64, with LZMA, with no model }
+  for k in [$12, $4A, $7A, $54, $50, $5C] do begin
+    d := Copy(p3); d[5] := k;
+    Check(TryDecode(d, Length(a)) = nil, 'a model byte of ' + IntToStr(k) + ' refused');
+  end;
   { block size below CM_BLOCK_MIN: 1 MiB is $80 $80 $40; $3F makes it smaller }
   d := Copy(p3); d[11] := $3F;
   Check(TryDecode(d, Length(a)) = nil, 'a block size below the minimum refused');

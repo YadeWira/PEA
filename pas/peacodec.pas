@@ -138,6 +138,11 @@ const
   MODEL_V2 = $40;
   { added with MODEL_V2: peacm's ARM64 contexts, and no E8/E9 }
   MODEL_ARM64 = $20;
+  { added with MODEL_V2, to MODEL_CM and MODEL_CM_BLOCKS only: peacm's
+    version 3 (with MODEL_ARM64: its ARM64 contexts), }
+  MODEL_V3 = $10;
+  { and, with that and without MODEL_ARM64, for 32-bit x86 code }
+  MODEL_X86 = $08;
 
 type
   TByteBuf = record
@@ -199,6 +204,40 @@ begin
   for i := 0 to High(r) do
     if encode then E8E9Encode(d, r[i].First, r[i].Len)
     else E8E9Decode(d, r[i].First, r[i].Len);
+end;
+
+{ The runs without the regions of the x86 code filters, which do what E8/E9
+  does: each piece left is a run of its own. }
+function OutsideX86(const r: TRuns; const f: TFilters): TRuns;
+var i, k, p, e, n: SizeInt;
+
+  procedure Put(first, last: SizeInt);
+  begin
+    if last <= first then Exit;
+    if n >= Length(Result) then SetLength(Result, 2 * n + 8);
+    Result[n].First := first; Result[n].Len := last - first;
+    Inc(n);
+  end;
+
+begin
+  Result := nil;
+  n := 0;
+  k := 0;
+  for i := 0 to High(r) do begin
+    p := r[i].First; e := p + r[i].Len;
+    { both in order; a region may go past the run's end into the next }
+    while (k <= High(f)) and (f[k].First + f[k].Len <= p) do Inc(k);
+    while (k <= High(f)) and (f[k].First < e) do begin
+      if IsX86Filter(f[k]) then begin
+        Put(p, f[k].First);
+        p := f[k].First + f[k].Len;
+      end;
+      if f[k].First + f[k].Len > e then Break;
+      Inc(k);
+    end;
+    Put(p, e);
+  end;
+  SetLength(Result, n);
 end;
 
 { A block of n bytes that looks already compressed: its byte frequencies
@@ -358,7 +397,8 @@ var
   { the filters found in the original, moved to where their bytes are in
     the data: those that lie whole in one stretch of bytes for the model }
   procedure MapFilters;
-  var i, j, k, n: SizeInt; dp: SizeInt; inner: TFilters;
+  const X86_MIN = 32;
+  var i, j, k, n, lo, hi: SizeInt; dp: SizeInt; inner: TFilters;
   begin
     filters := nil;
     n := 0;
@@ -383,12 +423,22 @@ var
         Inc(dp, ds[segs[i].Stream].PLen);
         Continue;
       end;
-      while (k <= High(found)) and (found[k].First < segs[i].Pos) do Inc(k);
-      while (k <= High(found)) and (found[k].First + found[k].Len <= segs[i].Pos + segs[i].Len) do begin
-        if n >= Length(filters) then SetLength(filters, 2 * n + 8);
-        filters[n] := found[k];
-        filters[n].First := dp + (found[k].First - segs[i].Pos);
-        Inc(n);
+      { a table counts whole or not at all; of x86 code, the part that is here }
+      while (k <= High(found)) and (found[k].First < segs[i].Pos + segs[i].Len) do begin
+        lo := found[k].First; hi := lo + found[k].Len;
+        if IsX86Filter(found[k]) then begin
+          if lo < segs[i].Pos then lo := segs[i].Pos;
+          if hi > segs[i].Pos + segs[i].Len then hi := segs[i].Pos + segs[i].Len;
+        end;
+        if (lo >= segs[i].Pos) and (hi <= segs[i].Pos + segs[i].Len) and (hi - lo >= X86_MIN) then begin
+          if n >= Length(filters) then SetLength(filters, 2 * n + 8);
+          filters[n] := found[k];
+          filters[n].First := dp + (lo - segs[i].Pos);
+          filters[n].Len := hi - lo;
+          Inc(n);
+        end;
+        { it goes on in the next segment }
+        if found[k].First + found[k].Len > segs[i].Pos + segs[i].Len then Break;
         Inc(k);
       end;
       Inc(dp, segs[i].Len);
@@ -633,8 +683,12 @@ begin
   if Arm64Only(a) then
     for i2 := 0 to High(filters) do
       if filters[i2].W = FILTER_ARM64 then arm := True;
-  if arm then begin ver := CM_V2A64; modelByte := modelByte or MODEL_ARM64; end
-  else ver := CM_V2;
+  ver := CM_V3;
+  if arm then begin ver := CM_V3A64; modelByte := modelByte or MODEL_ARM64; end;
+  if mode = cmModel then begin
+    modelByte := modelByte or MODEL_V3;
+    if not arm and X86Code32(a) then begin ver := CM_V3X86; modelByte := modelByte or MODEL_X86; end;
+  end;
   if mode = cmFast then
     if arm then ver := CM_LZMA_A64 else ver := CM_LZMA;
   b.Put(modelByte or MODEL_V2);
@@ -644,7 +698,7 @@ begin
   for i := 0 to nseg - 1 do
     if segs[i].Kind = SEG_STORE then b.PutBytes(a, segs[i].Pos, segs[i].Len);
   for i := 0 to High(filters) do FilterForward(data.d, filters[i]);
-  if not arm then E8E9Runs(data.d, nodes, True);
+  if not arm then E8E9Runs(data.d, OutsideX86(nodes, filters), True);
   if mode >= cmPrepare then begin
     i := (DATA_ALIGN - (HEADER_SIZE + b.n + 1) mod DATA_ALIGN) mod DATA_ALIGN;
     b.Put(i);
@@ -741,7 +795,7 @@ var
   dp, sp: SizeInt;
   nodes: TRuns;
   model: Integer;
-  filtered, arm: Boolean;
+  filtered, arm, v3, code32: Boolean;
   ver: Integer;
   filters: TFilters;
   fend: QWord;
@@ -849,7 +903,14 @@ begin
     if ver <> CM_V2 then raise ECodec.Create('damaged: an unknown model');
     ver := CM_V2A64;
   end;
-  model := model and not (MODEL_FILTERED or MODEL_V2 or MODEL_ARM64);
+  v3 := (model and MODEL_V3) <> 0;
+  code32 := (model and MODEL_X86) <> 0;
+  model := model and not (MODEL_FILTERED or MODEL_V2 or MODEL_ARM64 or MODEL_V3 or MODEL_X86);
+  if v3 or code32 then begin
+    if not v3 or (ver = CM_V1) or (code32 and arm) or ((model <> MODEL_CM) and (model <> MODEL_CM_BLOCKS)) then
+      raise ECodec.Create('damaged: an unknown model');
+    if arm then ver := CM_V3A64 else if code32 then ver := CM_V3X86 else ver := CM_V3;
+  end;
   if (model = MODEL_LZMA) or (model = MODEL_LZMA_BLOCKS) then begin
     if ver = CM_V1 then raise ECodec.Create('damaged: an unknown model');
     if arm then ver := CM_LZMA_A64 else ver := CM_LZMA;
@@ -942,7 +1003,7 @@ begin
       AddRun(nodes, dp, segs[i].ULen, (segs[i].Flags and FLAG_NO_E8) = 0);
       Inc(dp, segs[i].ULen);
     end;
-  if not arm then E8E9Runs(data, nodes, False);
+  if not arm then E8E9Runs(data, OutsideX86(nodes, filters), False);
   for i := 0 to High(filters) do FilterBackward(data, filters[i]);
   Result := nil;
   SetLength(Result, total);

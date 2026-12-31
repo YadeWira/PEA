@@ -1,6 +1,6 @@
 #!/bin/sh
-# The C part PEA links: peadeflscan.c (the search for deflate streams) and
-# PPA's deflate engine (vendor/ppa/pas), built with PPA's own flags
+# The C part PEA links: peadeflscan.c (the search for deflate streams),
+# peacmx.c (the model) and PPA's deflate engine (vendor/ppa/pas), built with PPA's own flags
 # (vendor/ppa/pas/build_c.sh), into objects that FreePascal finds through
 # -Fo<dir>. From PZA's pas/build_c.sh.
 #
@@ -25,6 +25,10 @@ esac
 mkdir -p "$OUT"
 # shellcheck disable=SC2086
 $CC $FLAGS "$@" -c "$HERE/peadeflscan.c" -o "$OUT/peadeflscan.o"
+# the model: SSE2 for 32-bit x86 too, as zopfli below
+XF=; case "$CC $*" in *-m32*|*i686*|*i386*|*i586*|*mingw32*) XF="-msse2" ;; esac
+# shellcheck disable=SC2086
+$CC $FLAGS "$@" $XF -c "$HERE/peacmx.c" -o "$OUT/peacmx.o"
 for f in ppazlibc ppadeflatec ppacorrc ppaminizc ppamemc; do
   # shellcheck disable=SC2086
   $CC $FLAGS "$@" -c "$V/pas/$f.c" -o "$OUT/$f.o"

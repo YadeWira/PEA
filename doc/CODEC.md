@@ -92,7 +92,9 @@ machine (64-bit mode): prefixes (66, 67, F2, F3, REX, segment), the
 opcode maps (one-byte, 0F, 0F 38, 0F 3A, VEX), ModRM, SIB, displacement
 and immediate sizes. It knows, for the next byte, which part of an
 instruction it is, the current opcode and ModRM and the two opcodes
-before. On data it parses nonsense, and the mixer learns to weigh it less
+before. (Version 3 has its own copy, in `peacmx.c`, which also knows
+32-bit code: there 40-4F are instructions, not prefixes, A0-A3 take 4
+bytes, C4 and C5 are LES and LDS.) On data it parses nonsense, and the mixer learns to weigh it less
 there. It needs only be the same on both sides, as it reads only bytes
 already coded.
 
@@ -106,10 +108,45 @@ before and the opcodes of the two before, in place of the x86 ones, and
 mixer weights chosen by the byte's place in the instruction. On 40 Linux
 ARM64 programs it saves 18% over version 2 without it.
 
-**`peacm`** codes the data one bit at a time with a binary arithmetic
+**The x86 code filter** (since 0.7.0; `peacmx.c`, `pea_x86_filter`) takes
+E8/E9's place over the code sections the headers name. It follows the
+instructions, so that it changes only what is a 32-bit field: the targets
+of calls, jumps and conditional jumps become addresses and, in 64-bit
+code, so do the operands relative to RIP, by which programs reach their
+data; and every such field is written highest byte first, the part that
+repeats before the part that changes. Alone it makes the Linux set's
+`.pea` about 3% smaller, and `-m1`'s about 4%; Windows' 32-bit code, 1%.
+
+**Version 3** (`peacmx.c`; since 0.7.0) is what is written. It is a model
+of the same kind as version 2, below, with:
+
+- **32 hashed contexts** instead of 14: the instruction so far (opcode,
+  ModRM, SIB) alone and with one, two and three instructions before it;
+  the opcodes of the five before; the bytes of the field so far; the last
+  displacement used with the same base register; for data, the bytes
+  above in tables of 4- and 8-byte fields, the record length seen last,
+  the word and the word before in text, the byte the match model expects;
+- **two predictions from each**: a 12-bit probability that adapts by 2/3,
+  2/5, 2/7 and then 1/6 of the error, and, from the last three bits seen
+  in that context, what followed such a history, learned per context. Both
+  fit 16 bits a counter, in buckets of 32 bytes; a context looks in two
+  neighbouring buckets, and the one with less history gives way;
+- **two match models** (of 6 and of 16 bytes or more);
+- **three mixers** (by instruction part and partial byte, by part and
+  opcode, by match length, bit and byte before), and a small one that
+  weighs the three, by part, match and bit;
+- **three APM stages**: version 2's two, and one by the instruction so far;
+- probabilities of 16 bits in the coder.
+
+For 32-bit x86 the parser works in 32-bit mode; for ARM64, twelve contexts
+are of the 4-byte instruction and the three before it. It is in C, with
+SSE2, NEON and plain paths that give the same bytes, and runs at about the
+speed of version 2 with twice the contexts, in about 150 MB of memory for
+a block of 8 MiB.
+
+**`peacm`** (versions 1 and 2, which only open older files) codes the data one bit at a time with a binary arithmetic
 coder (32-bit, carryless, 12-bit probabilities). Each bit's probability
-comes from (version 2 of the model, what is written; version 1, of 0.0.1
-and 0.1.0, is still decoded):
+comes from (version 2, of 0.2.0 to 0.6.0; version 1, of 0.0.1 and 0.1.0):
 
 | input | context |
 |---|---|

@@ -108,6 +108,17 @@ echo "the input is never the output"
 "$OUT/pea" x -q --no-sync "$D/a64.elf.pea" -o "$D/x/a64.elf"
 cmp -s tests/arch/a64.elf "$D/x/a64.elf" || { echo "FAIL: the ARM64 program does not come back"; exit 1; }
 echo "an ARM64 program comes back"
+# the same program for x86-64 (ELF) and 32-bit x86 (PE): their code filters
+# and models, with -m1 too; and as 0.6.0 packed them
+for n in x64.elf x86.exe; do
+  "$OUT/pea" a -q --no-sync "tests/arch/$n" -o "$D/$n.pea"
+  "$OUT/pea" a -m1 -q --no-sync "tests/arch/$n" -o "$D/$n.m1.pea"
+  for p in "$D/$n.pea" "$D/$n.m1.pea" "tests/compat/$n.0.6.0.pea"; do
+    "$OUT/pea" x -q -f --no-sync "$p" -o "$D/x/$n"
+    cmp -s "tests/arch/$n" "$D/x/$n" || { echo "FAIL: $p does not come back"; exit 1; }
+  done
+done
+echo "x86 programs come back"
 # the model in blocks: its payload goes into hash.txt with the samples'
 start blocks "$T/test_blocks" "$D/blocks.payload"; wait; check blocks
 # the runnable mode (pea exe): on Linux x86-64, pack a real program (the

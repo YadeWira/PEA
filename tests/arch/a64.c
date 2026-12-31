@@ -1,6 +1,9 @@
 /* A small ARM64 program for the tests: calls (BL), addresses of data
  * (ADRP) and tables. Built with
  *   aarch64-linux-gnu-gcc -O2 -s -o a64.elf a64.c
+ * and, for the x86 filters and models,
+ *   gcc -O2 -Wl,-s -Wl,-z,noseparate-code -o x64.elf a64.c
+ *   i686-w64-mingw32-gcc -O2 -s -o x86.exe a64.c
  * SPDX-License-Identifier: MIT */
 #include <stdio.h>
 #include <stdlib.h>

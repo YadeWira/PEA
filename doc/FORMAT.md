@@ -62,8 +62,10 @@ per segment:
 byte    model: 1 = one stream, 2 = in blocks; 3 and 4 (since 0.5.0) =
         the same two with LZMA in the model's place; 0 (since 0.6.0; only
         with the 64) = none, the data as it is; + 64 when the model is its
-        version 2; + 32 (only with the 64) when it is version 2's
-        ARM64 variant; + 128 when the data is filtered
+        version 2; + 32 (only with the 64) when it is the ARM64
+        variant; + 16 (since 0.7.0; only with the 64, and 1 or 2) when it
+        is version 3, + 8 (only with the 16, without the 32) for 32-bit
+        x86 code; + 128 when the data is filtered
 varint  data length: the sum of the segments' lengths (kind 0) and
         unpacked lengths (kinds 1 and 3)
 if filtered (below):
@@ -79,8 +81,12 @@ the rest: the data, coded by the model (2 and 4: each block's stream,
 
 **Model versions.** Without the 64 the streams are the model's version 1
 (0.0.1 and 0.1.0 wrote it); with it, version 2, which has more contexts
-([CODEC.md](CODEC.md)). A reader decodes both; the writer writes
-version 2. With the 32 (since 0.3.0) it is the ARM64 variant of version 2:
+([CODEC.md](CODEC.md)). With the 64 and the 16 (since 0.7.0) it is version
+3, which has a variant for x86-64 code (and anything that is none of the
+others), one for 32-bit x86 (the 8) and one for ARM64 (the 32). A reader
+decodes all; the writer writes version 3, for the machine the file's
+headers say (an `MZ` that is no PE: 32-bit x86). Earlier versions refuse
+these files ("an unknown model"). With the 32 (since 0.3.0) it is an ARM64 variant:
 the writer uses it, and no E8/E9, for a file whose headers say it holds
 ARM64 code only and whose code sections it found. With the blocks of model
 2, its block size is a multiple of 4.
@@ -123,7 +129,8 @@ segment's bytes, a kind 1 or 3 segment's unpacked bytes (kind 2 segments are
 not part of it). Before coding, E8/E9 (below) goes over
 each run of consecutive segments whose flag bit 0 is clear (kind 0
 segments count as clear), with positions counted from the start of the
-run. With the model byte's 32 there is no E8/E9. The filters, when there are any, go over the data before E8/E9. The
+run. The regions of the x86 code filters (W = 5 and 6, below) are not
+part of any run: each piece of a run between them is a run of its own. With the model byte's 32 there is no E8/E9. The filters, when there are any, go over the data before E8/E9. The
 model codes the result ([CODEC.md](CODEC.md)).
 
 **Filters** (after 0.1.0) turn the tables of an executable into small,
@@ -142,13 +149,27 @@ data: in a BL (top 6 bits 100101) the 26-bit target becomes the target
 plus `p / 4`, modulo 2^26; in an ADRP (`w and 9F000000 = 90000000`) the
 21-bit page number (bits 29-30 low, bits 5-23 high) becomes itself plus
 `p / 4096`, modulo 2^21; then every instruction, changed or not, is
-written from its highest byte to its lowest. A reader undoes E8/E9 first, then each filter (columns to
+written from its highest byte to its lowest.
+
+W = 5 and W = 6 (S = R = 0; since 0.7.0) are x86-64 and 32-bit x86 code.
+The parser of `pas/peacmx.c` (`x_step`; what it does with any byte is part
+of this format) follows the region's original bytes from its start, as if
+an instruction began there. Where a 4-byte displacement or immediate
+starts, with 4 bytes left in the region, its little-endian number has
+added, modulo 2^32: for the immediate of E8, E9 and 0F 80..8F, the
+position (in the data) of the byte after it; for the displacement of a
+ModRM with mod = 0 and rm = 5, with W = 5, the position of the byte after
+the instruction (the displacement's end plus the immediate's length); for
+any other, nothing. Changed or not, it is written highest byte first.
+
+A reader undoes E8/E9 first, then each filter (columns to
 records, then the sums from the start). It reads no executable: the list
 says everything. The writer takes the regions from the original's ELF
 section headers (relocations, symbol tables, `.eh_frame_hdr`, `.got`,
 `.got.plt`, `.init_array`) or PE's `.reloc`, and ARM64 code from the
 executable sections of an ARM64 ELF, PE or Mach-O (universal ones too),
-when they lie in bytes of a kind 0 segment, and the same tables of an
+and x86 code from the executable sections of an ELF and the code sections
+of a PE (as much of each as is there; a table, only whole), when they lie in bytes of a kind 0 segment, and the same tables of an
 executable that is a kind 3 segment's unpacked bytes (`pas/peafilter.pas`).
 
 **Kind 3** (since 0.4.0). A raw deflate stream (RFC 1951), or a zlib one
