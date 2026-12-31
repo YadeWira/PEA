@@ -13,7 +13,8 @@
    tried again, up to three times: another thread took the memory a new one
    needed to start, a gap FreePascal leaves (peareserve; PZA saw it in 4 of
    3216 calls). Writes <file>.st and <file>.sf (the
-   two streams). Built with MinGW:
+   two streams). LEVEL=1 in the environment tries the fast level. Built
+   with MinGW:
        gcc -O1 -static low_memory_win.c -lpsapi */
 #define _WIN32_WINNT 0x0601
 #define PSAPI_VERSION 1
@@ -30,11 +31,12 @@ static const char *opName[OPS] = { "compress", "decompress", "filter", "unfilter
 
 typedef ptrdiff_t (__cdecl *read_fn)(void *, void *, size_t);
 typedef int (__cdecl *write_fn)(void *, const void *, size_t);
-static int (__cdecl *pea_compress)(const void *, size_t, void **, size_t *, int);
+static int (__cdecl *pea_compress)(const void *, size_t, void **, size_t *, int, int);
 static int (__cdecl *pea_decompress)(const void *, size_t, void **, size_t *, size_t, int);
 static void (__cdecl *pea_free)(void *);
-static int (__cdecl *pea_filter[2])(read_fn, void *, write_fn, void *, int);
-static int threads;
+static int (__cdecl *pea_encode)(read_fn, void *, write_fn, void *, int, int);
+static int (__cdecl *pea_decode)(read_fn, void *, write_fn, void *, int);
+static int threads, level;
 static unsigned char *in, *st, *sf, *room;
 static size_t inSize, stSize, sfSize, roomSize;
 
@@ -67,20 +69,20 @@ static unsigned char *whole(const char *name, size_t *size) {
 static void load(const char *dll) {
   HMODULE h = LoadLibraryA(dll);
   if (!h) { fprintf(stderr, "%s: not loaded, error %lu\n", dll, GetLastError()); exit(BROKEN); }
-  pea_compress = (void *)GetProcAddress(h, "pea_compress");
+  pea_compress = (void *)GetProcAddress(h, "pea_compress_level");
   pea_decompress = (void *)GetProcAddress(h, "pea_decompress");
   pea_free = (void *)GetProcAddress(h, "pea_free");
-  pea_filter[0] = (void *)GetProcAddress(h, "pea_filter_encode");
-  pea_filter[1] = (void *)GetProcAddress(h, "pea_filter_decode");
-  if (!pea_compress || !pea_decompress || !pea_free || !pea_filter[0] || !pea_filter[1]) exit(BROKEN);
+  pea_encode = (void *)GetProcAddress(h, "pea_filter_encode_level");
+  pea_decode = (void *)GetProcAddress(h, "pea_filter_decode");
+  if (!pea_compress || !pea_decompress || !pea_free || !pea_encode || !pea_decode) exit(BROKEN);
 }
 
 /* 0, or the library's error; the first two's buffer is the caller's to free */
 static int call(int op, void **out, size_t *size) {
-  if (op == COMPRESS) return pea_compress(in, inSize, out, size, threads);
+  if (op == COMPRESS) return pea_compress(in, inSize, out, size, threads, level);
   if (op == DECOMPRESS) return pea_decompress(st, stSize, out, size, 0, threads);
   mem r = { op == FILTER ? in : sf, op == FILTER ? inSize : sfSize, 0 }, w = { room, roomSize, 0 };
-  int e = pea_filter[op == UNFILTER](rd, &r, wr, &w, threads);
+  int e = op == FILTER ? pea_encode(rd, &r, wr, &w, threads, level) : pea_decode(rd, &r, wr, &w, threads);
   *out = room; *size = w.at;
   return e;
 }
@@ -91,7 +93,7 @@ static int right(int op, const void *out, size_t size) {
   if (op == COMPRESS) return size == stSize && !memcmp(out, st, size);
   if (op != FILTER) return size == inSize && !memcmp(out, in, size);
   mem r = { (unsigned char *)out, size, 0 }, w = { malloc(inSize + 1), inSize, 0 };
-  int e = pea_filter[1](rd, &r, wr, &w, threads);
+  int e = pea_decode(rd, &r, wr, &w, threads);
   int ok = !e && w.at == inSize && !memcmp(w.p, in, inSize);
   free(w.p);
   return ok;
@@ -156,6 +158,7 @@ int main(int argc, char **argv) {
   const char *dll = argv[1], *file = argv[2];
   char name[600], namf[600]; void *out = NULL; size_t size = 0;
   threads = atoi(argv[3]);
+  level = getenv("LEVEL") ? atoi(getenv("LEVEL")) : 2;
   snprintf(name, sizeof name, "%s.st", file);
   snprintf(namf, sizeof namf, "%s.sf", file);
   in = whole(file, &inSize);
@@ -212,7 +215,7 @@ int main(int argc, char **argv) {
     if (!failed0 && op != FILTER) { bad++; printf("FAIL: %s: the limits test nothing\n", opName[op]); }
     fflush(stdout);
   }
-  printf("low memory: %s, %d threads: %d calls, %d had enough, %d tried again, %d failures\n",
-         file, threads, calls, fitted, gaps, bad);
+  printf("low memory: %s, level %d, %d threads: %d calls, %d had enough, %d tried again, %d failures\n",
+         file, level, threads, calls, fitted, gaps, bad);
   return bad > 0;
 }

@@ -160,19 +160,28 @@ if [ "$(uname -s)" = Linux ] && [ -f /bin/ls ]; then LIBSET="$LIBSET /bin/ls"; f
 tail -3 "$OUT/lib/test.txt"
 # the library with little memory left: an error, never the end of the
 # process that loaded it (peareserve)
-rm -rf "$OUT/lowmem"; mkdir -p "$OUT/lowmem"; cp tests/samples/setup.bin "$OUT/lowmem/"
+rm -rf "$OUT/lowmem"; mkdir -p "$OUT/lowmem/1" "$OUT/lowmem/2"
+# test_lib is an executable, which the filter takes; setup.bin is not one
+for l in 1 2; do cp tests/samples/setup.bin "$OUT/lowmem/$l/"; cp "$OUT/lib/test_lib$EXE" "$OUT/lowmem/$l/prog.bin"; done
 case "$(uname -s) ${CC:-} $FPC" in
   MINGW*|MSYS*|CYGWIN*)
     ${CC:-cc} -O1 -static pas/tests/low_memory_win.c -o "$OUT/lowmem/low_memory.exe" -lpsapi
-    "$OUT/lowmem/low_memory.exe" "$LIBF" "$OUT/lowmem/setup.bin" 4 0 30000 1000 > "$OUT/lowmem/log" 2>&1 \
-      || { cat "$OUT/lowmem/log"; echo "FAIL: libpea with little memory"; exit 1; }
-    tail -1 "$OUT/lowmem/log" ;;
-  Linux*-m32*|Linux*i386*) echo "little memory: a 32-bit library, not tried (Python here is 64-bit)" ;;
+    lowmem() { LEVEL=$1 "$OUT/lowmem/low_memory.exe" "$LIBF" "$OUT/lowmem/$1/$2.bin" 4 0 30000 $3; } ;;
+  Linux*-m32*|Linux*i386*)
+    echo "little memory: a 32-bit library, not tried (Python here is 64-bit)"
+    lowmem() { :; } ;;
   Linux*)
-    python3 pas/tests/check_low_memory.py "$LIBF" 0 60000 2000 "$OUT/lowmem/setup.bin" > "$OUT/lowmem/log" 2>&1 \
-      || { cat "$OUT/lowmem/log"; echo "FAIL: libpea with little memory"; exit 1; }
-    tail -1 "$OUT/lowmem/log" ;;
+    lowmem() { LEVEL=$1 python3 pas/tests/check_low_memory.py "$LIBF" 0 60000 $(($3 * 2)) "$OUT/lowmem/$1/$2.bin"; } ;;
+  *) lowmem() { :; } ;;
 esac
+for l in 2 1; do                                  # both levels of the library
+  for f in "setup 1000" "prog 2000"; do
+    lowmem $l $f > "$OUT/lowmem/log" 2>&1 || { cat "$OUT/lowmem/log"; echo "FAIL: libpea with little memory, level $l, $f"; exit 1; }
+    tail -1 "$OUT/lowmem/log"
+  done
+  P="$OUT/lowmem/$l/prog.bin"
+  [ ! -f "$P.sf" ] || [ "$(wc -c < "$P.sf")" -lt "$(wc -c < "$P")" ] || { echo "FAIL: the filter did not take prog.bin: nothing tested"; exit 1; }
+done
 # 7-Zip 23 or later (not p7zip, whose IUnknown differs): a copy with the
 # plugin in its Codecs folder (the same word size as the library), an
 # archive written and extracted. Linux: 7-Zip's package; Windows: the
@@ -205,6 +214,31 @@ else
   for f in "$OUT"/7in/*; do
     cmp -s "$f" "$OUT/7x/$(basename "$f")" || { echo "FAIL: 7-Zip: $(basename "$f") does not come back"; exit 1; }
   done
+  # 7-Zip's level (-mx, or PEA1's own with -m0=PEA1:x1, first or not): up to
+  # 3, PEA's fast one; from 4 on, and with none, the default. Copy after it,
+  # so that the sizes are PEA1's alone
+  level() {                                       # level <fast|default> <7-Zip's options>...
+    want=$1; shift
+    rm -rf "$OUT/7l" "$OUT/l.7z"
+    (cd "$OUT/7in" && $TO "../7z/7z$EXE" a -bso0 -bsp0 -mf=off "$@" -m1=Copy ../l.7z .) || { echo "FAIL: 7z a $* (exit $?)"; exit 1; }
+    $TO "$Z/7z$EXE" x -y -bso0 -bsp0 -o"$OUT/7l" "$OUT/l.7z" || { echo "FAIL: 7z x, $* (exit $?)"; exit 1; }
+    for f in "$OUT"/7in/*; do
+      cmp -s "$f" "$OUT/7l/$(basename "$f")" || { echo "FAIL: 7-Zip, $*: $(basename "$f") does not come back"; exit 1; }
+    done
+    # the packed stream's own size: the headers' differs with the options
+    n=$("$Z/7z$EXE" l -slt "$OUT/l.7z" | tr -d '\r' | sed -n 's/^Packed Size = \([0-9][0-9]*\)$/\1/p' | head -1)
+    eval "had=\${S_$want:-$n}; S_$want=$n"
+    [ "$had" = "$n" ] || { echo "FAIL: 7-Zip, $*: $n bytes, not the $want level's $had"; exit 1; }
+  }
+  level default -m0=PEA1
+  level fast -m0=PEA1:x1
+  level fast -m0=PEA1:x3
+  level fast -m0=PEA1:mt2:x1
+  level fast -mx=1 -m0=PEA1:mt2
+  level default -m0=PEA1:x4
+  level default -mx=9 -m0=PEA1:mt2
+  [ "$S_fast" -gt "$S_default" ] || { echo "FAIL: 7-Zip's levels: fast $S_fast, default $S_default"; exit 1; }
+  echo "7-Zip's levels: every file back, fast $S_fast bytes, default $S_default"
   echo "7-Zip with the PEA1 plugin: every file back, $(wc -c < "$OUT/a.7z" | tr -d ' ') bytes"
 fi
 python3 -c '

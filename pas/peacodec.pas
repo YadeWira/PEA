@@ -61,21 +61,18 @@ type
     DeflBytes, DeflPlain, DeflRecipes: QWord;
   end;
 
-var
-  { pea a -m1: LZMA in the model's place, a larger .pea much sooner. Set
-    before any thread codes; decoding takes either }
-  CodecFast: Boolean = False;
-
 { The coded payload of a: its UPX streams unpacked (if any), and all of
-  it through the model. }
-function CodecEncode(const a: TBytes; out st: TCodecStats): TBytes;
+  it through the model. fast (pea a -m1): LZMA in the model's place, a
+  larger payload much sooner; decoding takes either. }
+function CodecEncode(const a: TBytes; out st: TCodecStats; fast: Boolean = False): TBytes;
 
 { The same payload, with the model's streams checked as they are coded
   (peablocks' CmCompressChecked: decoded back and compared). modelData is
   what they decode to: CodecDecode can take it in place of decoding them
   again, so that a check of the whole payload costs no second pass of the
   model. Raises ECmCheck when a stream does not come back. }
-function CodecEncodeChecked(const a: TBytes; out st: TCodecStats; out modelData: TBytes): TBytes;
+function CodecEncodeChecked(const a: TBytes; out st: TCodecStats; out modelData: TBytes;
+  fast: Boolean = False): TBytes;
 
 { The file a coded payload gives; at most cap bytes. Raises ECodec.
   modelData, when given, is what the model's streams decode to, already
@@ -313,7 +310,7 @@ type
     Stream: SizeInt;       { SEG_UPX, SEG_DEFLATE: index in the streams }
   end;
 
-function Encode(const original: TBytes; out st: TCodecStats; checked: Boolean; out modelData: TBytes): TBytes;
+function Encode(const original: TBytes; out st: TCodecStats; checked, fast: Boolean; out modelData: TBytes): TBytes;
 var
   { the original, with its swapped regions put right }
   a: TBytes;
@@ -571,7 +568,7 @@ begin
   MapFilters;
   ds := nil;
   if data.n > CmBlockTarget then modelByte := MODEL_CM_BLOCKS else modelByte := MODEL_CM;
-  if CodecFast then Inc(modelByte, MODEL_LZMA - MODEL_CM);
+  if fast then Inc(modelByte, MODEL_LZMA - MODEL_CM);
   if filters <> nil then modelByte := modelByte or MODEL_FILTERED;
   { ARM64 code and nothing else, with its sections found: the ARM64 model }
   arm := False;
@@ -580,7 +577,7 @@ begin
       if filters[i2].W = FILTER_ARM64 then arm := True;
   if arm then begin ver := CM_V2A64; modelByte := modelByte or MODEL_ARM64; end
   else ver := CM_V2;
-  if CodecFast then
+  if fast then
     if arm then ver := CM_LZMA_A64 else ver := CM_LZMA;
   b.Put(modelByte or MODEL_V2);
   b.PutVar(data.n);
@@ -612,15 +609,15 @@ begin
   Result := b.d;
 end;
 
-function CodecEncode(const a: TBytes; out st: TCodecStats): TBytes;
+function CodecEncode(const a: TBytes; out st: TCodecStats; fast: Boolean): TBytes;
 var md: TBytes;
 begin
-  Result := Encode(a, st, False, md);
+  Result := Encode(a, st, False, fast, md);
 end;
 
-function CodecEncodeChecked(const a: TBytes; out st: TCodecStats; out modelData: TBytes): TBytes;
+function CodecEncodeChecked(const a: TBytes; out st: TCodecStats; out modelData: TBytes; fast: Boolean): TBytes;
 begin
-  Result := Encode(a, st, True, modelData);
+  Result := Encode(a, st, True, fast, modelData);
 end;
 
 type

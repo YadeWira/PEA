@@ -40,6 +40,9 @@ const
   { pea_decompress's own cap on an original's size; pea_compress does not
     take a larger file, so that every .pea it gives opens again }
   MAX_ORIGINAL = QWord(1) shl 31;
+  { the levels, as the command's -m1 and -m2 }
+  LEVEL_FAST = 1;
+  LEVEL_DEFAULT = 2;
   VERSION_TEXT: PChar = 'pea ' + PEA_VERSION;
 
 type
@@ -61,6 +64,7 @@ type
   THost = record
     alloc: function(size: SizeUInt): Pointer; cdecl;
     release: procedure(p: Pointer); cdecl;
+    { packing: 0 decoding; LEVEL_*, encoding at that level }
     poolOpen: function(threads, packing: LongInt): Pointer; cdecl;
     poolSubmit: procedure(pool: Pointer; job: PJob); cdecl;
     poolWait: procedure(pool: Pointer; job: PJob); cdecl;
@@ -72,7 +76,7 @@ type
 
 procedure peafilter_host(constref h: THost); cdecl; external;
 function peafilter_encode(read: TReadFn; readCtx: Pointer; write: TWriteFn; writeCtx: Pointer;
-  threads: LongInt): LongInt; cdecl; external;
+  threads, level: LongInt): LongInt; cdecl; external;
 function peafilter_decode(read: TReadFn; readCtx: Pointer; write: TWriteFn; writeCtx: Pointer;
   threads: LongInt): LongInt; cdecl; external;
 
@@ -175,7 +179,7 @@ end;
   would store it (the model does not make it smaller: the .pea's stored
   flag) or when the .pea is not smaller than a: the caller keeps a its own
   way. Also False for an empty file and one above MAX_ORIGINAL. }
-function EncodeVerified(const a: TBytes; out c: TBytes): Boolean;
+function EncodeVerified(const a: TBytes; out c: TBytes; level: LongInt): Boolean;
 var st: TPeaStats; back, md: TBytes;
 begin
   Result := False;
@@ -184,7 +188,7 @@ begin
   { the model's streams checked as they are coded, then the rest decoded
     with what they gave (peapack's Pack does the same) }
   try
-    c := PeaEncodeChecked(a, st, md);
+    c := PeaEncodeChecked(a, st, md, level = LEVEL_FAST);
   except
     on ECmCheck do Exit;
   end;
@@ -226,13 +230,13 @@ end;
 
 { one of the filter's jobs. Encoding: the executable as a .pea, not ok when
   PEA does not take it. Decoding: the file back, of `expected` bytes. }
-procedure RunJob(var j: TJob; packing: Boolean);
+procedure RunJob(var j: TJob; packing: LongInt);
 var b, c: TBytes; r: LongInt; declared: QWord;
 begin
   j.output := nil; j.outSize := 0; j.ok := 0; j.cause := 0;
   try
-    if packing then begin
-      if not EncodeVerified(InBytes(j.input, j.size), b) then Exit;
+    if packing <> 0 then begin
+      if not EncodeVerified(InBytes(j.input, j.size), b, packing) then Exit;
     end else begin
       c := InBytes(j.input, j.size);
       r := DecodeChecked(c, j.expected, b, declared);
@@ -247,12 +251,12 @@ begin
       if QWord(Length(b)) <> QWord(j.expected) then Exit;
     end;
     if Hand(b, j.output, j.outSize) then j.ok := 1
-    else if not packing then j.cause := 2;
+    else if packing = 0 then j.cause := 2;
   except
     on EOutOfMemory do begin
       if j.output <> nil then FreeMem(j.output);
       j.output := nil; j.ok := 0;
-      if not packing then j.cause := 2;
+      if packing = 0 then j.cause := 2;
     end;
     else begin
       if j.output <> nil then FreeMem(j.output);
@@ -272,7 +276,8 @@ type
     work, finished: PRTLEvent;
     queue: array of PJob;
     head, count: Integer;
-    stop, packing: Boolean;
+    stop: Boolean;
+    packing: LongInt;        { as THost.poolOpen's }
     workers: array of TThreadID;
     started: Integer;        { how many of them }
     function Take(out j: PJob): Boolean;
@@ -363,7 +368,7 @@ begin
     InitCriticalSection(p.lock);
     p.work := RTLEventCreate;
     p.finished := RTLEventCreate;
-    p.packing := packing <> 0;
+    p.packing := packing;
     SetLength(p.queue, 64);
     SetLength(p.workers, threads);
     { a thread the system refuses (a host at its limit): the pool goes on
@@ -424,7 +429,7 @@ end;
   the same bytes with any count. out and outSize are pointers, not out
   parameters, so that a null one is an error and not a crash. }
 function DoCompress(input: PByte; size: SizeUInt; output: PPByte; outSize: PSizeUInt;
-                    threads: LongInt): LongInt;
+                    threads, level: LongInt): LongInt;
 var c: TBytes; spare: LongInt;
 begin
   if (output = nil) or (outSize = nil) then Exit(PEA_E_ARG);
@@ -436,7 +441,7 @@ begin
   try
     { empty, stored by PEA, not made smaller, or (a bug) not given back:
       the caller keeps the bytes its own way }
-    if not EncodeVerified(InBytes(input, size), c) then Exit(PEA_E_NOT_TAKEN);
+    if not EncodeVerified(InBytes(input, size), c, level) then Exit(PEA_E_NOT_TAKEN);
     if Hand(c, output^, outSize^) then Result := PEA_OK else Result := PEA_E_MEMORY;
   except
     on EOutOfMemory do Result := PEA_E_MEMORY;
@@ -448,13 +453,24 @@ end;
 
 { apart from DoCompress, whose arrays need the thread's threadvars before
   its first line }
-function pea_compress(input: PByte; size: SizeUInt; output: PPByte; outSize: PSizeUInt;
-                      threads: LongInt): LongInt; cdecl;
+function pea_compress_level(input: PByte; size: SizeUInt; output: PPByte; outSize: PSizeUInt;
+                            threads, level: LongInt): LongInt; cdecl;
 begin
-  if RoomForCall then Exit(DoCompress(input, size, output, outSize, threads));
+  if (level < LEVEL_FAST) or (level > LEVEL_DEFAULT) then begin
+    if output <> nil then output^ := nil;
+    if outSize <> nil then outSize^ := 0;
+    Exit(PEA_E_ARG);
+  end;
+  if RoomForCall then Exit(DoCompress(input, size, output, outSize, threads, level));
   if output <> nil then output^ := nil;
   if outSize <> nil then outSize^ := 0;
   Result := PEA_E_MEMORY;
+end;
+
+function pea_compress(input: PByte; size: SizeUInt; output: PPByte; outSize: PSizeUInt;
+                      threads: LongInt): LongInt; cdecl;
+begin
+  Result := pea_compress_level(input, size, output, outSize, threads, LEVEL_DEFAULT);
 end;
 
 function DoDecompress(input: PByte; size: SizeUInt; output: PPByte; outSize: PSizeUInt;
@@ -492,15 +508,22 @@ begin
   FreeOrLater(p);
 end;
 
-function pea_filter_encode(read: TReadFn; readCtx: Pointer; write: TWriteFn; writeCtx: Pointer;
-                           threads: LongInt): LongInt; cdecl;
+function pea_filter_encode_level(read: TReadFn; readCtx: Pointer; write: TWriteFn; writeCtx: Pointer;
+                                 threads, level: LongInt): LongInt; cdecl;
 begin
+  if (level < LEVEL_FAST) or (level > LEVEL_DEFAULT) then Exit(PEA_E_ARG);
   if not RoomForCall then Exit(PEA_E_MEMORY);
   try
-    Result := peafilter_encode(read, readCtx, write, writeCtx, Threads1to64(threads));
+    Result := peafilter_encode(read, readCtx, write, writeCtx, Threads1to64(threads), level);
   except
     Result := PEA_E_MEMORY;
   end;
+end;
+
+function pea_filter_encode(read: TReadFn; readCtx: Pointer; write: TWriteFn; writeCtx: Pointer;
+                           threads: LongInt): LongInt; cdecl;
+begin
+  Result := pea_filter_encode_level(read, readCtx, write, writeCtx, threads, LEVEL_DEFAULT);
 end;
 
 function pea_filter_decode(read: TReadFn; readCtx: Pointer; write: TWriteFn; writeCtx: Pointer;
@@ -548,7 +571,8 @@ end;
 var host: THost; host7z: THost7z;
 
 exports
-  pea_version, pea_compress, pea_decompress, pea_free, pea_filter_encode, pea_filter_decode,
+  pea_version, pea_compress, pea_compress_level, pea_decompress, pea_free, pea_filter_encode,
+  pea_filter_encode_level, pea_filter_decode,
   GetNumberOfMethods, GetMethodProperty, CreateDecoder, CreateEncoder, CreateObject, GetModuleProp;
 
 begin

@@ -45,13 +45,15 @@ type
   end;
 
 { The .pea bytes for a file. Does not verify: the caller decodes and
-  compares before writing anything. }
-function PeaEncode(const a: TBytes; out st: TPeaStats): TBytes;
+  compares before writing anything. fast: LZMA in the model's place
+  (pea a -m1). }
+function PeaEncode(const a: TBytes; out st: TPeaStats; fast: Boolean = False): TBytes;
 
 { The same .pea, with the model's streams checked as they are coded
   (peacodec's CodecEncodeChecked); modelData is what they decode to, for
   PeaDecode's check of the rest (nil when the .pea is stored). }
-function PeaEncodeChecked(const a: TBytes; out st: TPeaStats; out modelData: TBytes): TBytes;
+function PeaEncodeChecked(const a: TBytes; out st: TPeaStats; out modelData: TBytes;
+  fast: Boolean = False): TBytes;
 
 { The original file. Raises EPeaFormat on a damaged or foreign input;
   checks the size and the BLAKE3 stored in the header. With modelData
@@ -90,14 +92,14 @@ begin
             (c[2] = PEA_MAGIC[2]) and (c[3] = PEA_MAGIC[3]);
 end;
 
-function Encode(const a: TBytes; out st: TPeaStats; checked: Boolean; out modelData: TBytes): TBytes;
+function Encode(const a: TBytes; out st: TPeaStats; checked, fast: Boolean; out modelData: TBytes): TBytes;
 var h: THash16; i: Integer; payload: TBytes; cst: TCodecStats;
 begin
   st := Default(TPeaStats);
   modelData := nil;
   h := Blake3_128(a);
-  if checked then payload := CodecEncodeChecked(a, cst, modelData)
-  else payload := CodecEncode(a, cst);
+  if checked then payload := CodecEncodeChecked(a, cst, modelData, fast)
+  else payload := CodecEncode(a, cst, fast);
   { the model does not always win (data already compressed, tiny files) }
   if Length(payload) >= Length(a) then payload := nil;
   if payload = nil then begin
@@ -118,15 +120,15 @@ begin
   if payload = nil then modelData := nil;
 end;
 
-function PeaEncode(const a: TBytes; out st: TPeaStats): TBytes;
+function PeaEncode(const a: TBytes; out st: TPeaStats; fast: Boolean): TBytes;
 var md: TBytes;
 begin
-  Result := Encode(a, st, False, md);
+  Result := Encode(a, st, False, fast, md);
 end;
 
-function PeaEncodeChecked(const a: TBytes; out st: TPeaStats; out modelData: TBytes): TBytes;
+function PeaEncodeChecked(const a: TBytes; out st: TPeaStats; out modelData: TBytes; fast: Boolean): TBytes;
 begin
-  Result := Encode(a, st, True, modelData);
+  Result := Encode(a, st, True, fast, modelData);
 end;
 
 function DecodeData(const c: TBytes; cap: QWord; const known: TBytes; useKnown: Boolean): TBytes;

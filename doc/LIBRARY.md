@@ -34,15 +34,17 @@ FPC=/path/to/fpc-i386/fpc CC="gcc -m32" pas/lib/build.sh build/lib32           #
 |---|---|
 | `pea_version()` | `"pea 0.0.1"` |
 | `pea_compress(in, size, &out, &out_size, threads)` | a file -> a `.pea` (the same format as the `pea` command), verified by decoding it back. `PEA_E_NOT_TAKEN` when PEA would only store it (below): the caller stores it its own way |
+| `pea_compress_level(in, size, &out, &out_size, threads, level)` | the same at a level (after 0.5.0): `PEA_LEVEL_FAST` (1, the command's `-m1`: LZMA in the model's place, larger and much sooner, above all to extract) or `PEA_LEVEL_DEFAULT` (2, what `pea_compress` does). Another level: `PEA_E_ARG` |
 | `pea_decompress(in, size, &out, &out_size, max_size, threads)` | a `.pea` -> the original, checked against its size and BLAKE3-128. `max_size` caps the original (0: the library's own cap, 2 GiB) |
 | `pea_filter_encode(read, ctx, write, ctx, threads)` | the filter (below) over a stream given by callbacks |
+| `pea_filter_encode_level(read, ctx, write, ctx, threads, level)` | the filter at a level, as `pea_compress_level` (after 0.5.0) |
 | `pea_filter_decode(...)` | its stream back |
 | `pea_free(p)` | frees what the library returned (never `free()`) |
 
 Errors: `PEA_E_DATA` (damaged, or not PEA's), `PEA_E_MEMORY` (out of memory
 or over a cap), `PEA_E_READ`/`PEA_E_WRITE` (a callback failed),
-`PEA_E_ARG` (a null pointer), `PEA_E_VERSION` (a newer PEA wrote it). Every
-function may be called from several threads at once; no exception leaves
+`PEA_E_ARG` (a null pointer, or a level that is not one), `PEA_E_VERSION` (a newer PEA wrote it). Every
+function may be called from several threads at once, each with its level; no exception leaves
 the library.
 
 ### What `PEA_E_NOT_TAKEN` means
@@ -181,6 +183,18 @@ BCJ2 (or BCJ) filter in front of PEA1, and PEA1 gets x86 code already
 transformed, with no executable left to find (the archive is still right,
 only PEA1 does nothing).
 
+7-Zip's level picks PEA's (after 0.5.0): `-mx1` to `-mx3` its fast level,
+`-mx4` to `-mx9`, or none, the default. `-mx` sets the whole chain's; to set
+PEA1's alone, name it in the method:
+
+```sh
+7z a -mx=9 -mf=off -m0=PEA1:x1 -m1=LZMA2 tools.7z tools/   # PEA1 fast, LZMA2 at 9
+```
+
+PEA1 also takes its threads there (`PEA1:mt2`); any other option of a method
+(`d64m`, say) is accepted and means nothing to it. Extracting takes no level. A plugin of PEA 0.4.1 or earlier does not read an
+archive written at the fast level.
+
 Measured on 24/12/2026 with PEA 0.4.0 and 7-Zip 25.01 on Linux (`-mx=9
 -mmt=8`, solid; the machine busy, so the times are rough), on copies of the
 executables under 4 MiB of PEA's benchmark sets, every file extracted and
@@ -190,6 +204,16 @@ compared:
 |---|---|---|
 | 36 Linux ELF files, 33,183,464 bytes | 7,688,757 (35 s / 18 s) | **5,855,129** (10 s / 0.5 s) |
 | 72 Windows files, 42,782,698 bytes | 15,046,858 (29 s / 12 s) | **14,429,391** (9 s / 0.7 s) |
+
+The fast level, measured on 30/12/2026 (7-Zip at `-mx=9`, `-mmt4`; six
+archives written at once, no turbo: only the ratios between the times mean
+something). The Windows set is another one, 70 files of 35,732,033 bytes;
+times are packing / extracting, in seconds of processor time:
+
+| set | PEA1 `x1` + LZMA2 | PEA1 + LZMA2 | 7-Zip alone |
+|---|---|---|---|
+| 36 Linux ELF files | 9,309,876 (28 / 2.1) | 7,688,708 (259 / 162) | **5,855,081** (19 / 0.5) |
+| 70 Windows files | 11,515,325 (48 / 1.8) | 10,553,295 (176 / 96) | **10,201,356** (15 / 0.7) |
 
 The filter itself, in PEA 0.0.x, on a like set one after another with text between
 them, took every Linux file whole (33.2 MB to 8.6 MB of `.pea`), and 38 of
@@ -246,8 +270,9 @@ so `pea7z.c` builds them in plain C (`__stdcall` on 32-bit Windows). The
 library exports `GetNumberOfMethods`, `GetMethodProperty`,
 `CreateDecoder`, `CreateEncoder`, `CreateObject` and `GetModuleProp`.
 CI builds the library on Linux and Windows (five platforms), runs `test_lib`, and on Linux
-x64 (and Windows x64, with the 7-Zip installed there) writes an archive of
-the samples and an executable through a real 7-Zip and extracts it.
+x64 (and Windows x64, with the 7-Zip installed there) writes archives of
+the samples and an executable through a real 7-Zip, at several levels, and
+extracts them.
 
 ## The test
 
@@ -255,7 +280,7 @@ the samples and an executable through a real 7-Zip and extracts it.
 the test's own executable, and `/bin/ls` on Linux): each file through
 `pea_compress` and `pea_decompress`, damaged and cut `.pea` files refused,
 what a newer PEA would write refused with `PEA_E_VERSION`, four threads
-compressing at once; executables made from nothing (a PE32+, a big-endian
+compressing at once, both levels at once on eight; executables made from nothing (a PE32+, a big-endian
 ELF32, a Mach-O 64, so that every platform tests every kind), each found
 by the filter between other bytes with the extent its headers give and
 its overlay left outside, then with its headers damaged 60 ways and cut

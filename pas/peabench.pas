@@ -19,7 +19,7 @@ interface
 uses Classes;
 
 { 0 when every file went through, 1 if any failed }
-function RunBench(files: TStrings; runs, threads: Integer): Integer;
+function RunBench(files: TStrings; runs, threads: Integer; fast: Boolean): Integer;
 
 implementation
 
@@ -68,7 +68,7 @@ begin
   end;
 end;
 
-function RunBench(files: TStrings; runs, threads: Integer): Integer;
+function RunBench(files: TStrings; runs, threads: Integer; fast: Boolean): Integer;
 var k, run: Integer; d, pea, back: TBytes; r: TPackResult; h: THash16; msg, tmp, path: string;
     t0, best, bestNv, bestX, bestW, tw: Double; st, stBest, stX, stXBest: TStageTimes;
     totalIn, totalInA: Int64; totalA, totalNv, totalX: Double; fr: TFsResult; o: TOutcome; isPea: Boolean;
@@ -100,14 +100,14 @@ begin
         for run := 1 to runs do begin
           StageReset;
           t0 := Seconds;
-          r := Pack(d, pea, True);
+          r := Pack(d, pea, True, fast);
           t0 := Seconds - t0;
           st := StageTimes;
           if not r.Ok then Break;
           if (best < 0) or (t0 < best) then begin best := t0; stBest := st; end;
           StageReset;
           t0 := Seconds;
-          r := Pack(d, pea, False);
+          r := Pack(d, pea, False, fast);
           t0 := Seconds - t0;
           if not r.Ok then Break;
           if (bestNv < 0) or (t0 < bestNv) then bestNv := t0;

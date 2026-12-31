@@ -137,15 +137,13 @@ begin
   Check((back = nil) or not Same(back, a), 'a damaged block does not give the file');
   { LZMA in the model's place (-m1), the same way }
   spare := 3; CmBudget := @spare;
-  CodecFast := True;
-  pf := CodecEncode(a, st);
+  pf := CodecEncode(a, st, True);
   Check(pf[5] = $40 + 4, 'fast: its model byte');
-  Check(Same(CodecEncodeChecked(a, st, md), pf), 'fast: the same payload checked');
+  Check(Same(CodecEncodeChecked(a, st, md, True), pf), 'fast: the same payload checked');
   CmBudget := nil;
-  Check(Same(CodecEncode(a, st), pf), 'fast: the same payload with no thread');
+  Check(Same(CodecEncode(a, st, True), pf), 'fast: the same payload with no thread');
   d := Copy(a, 0, 300000);
-  pc := CodecEncodeChecked(d, st, md);
-  CodecFast := False;
+  pc := CodecEncodeChecked(d, st, md, True);
   Check(pc[5] = $40 + 3, 'fast, one stream: its model byte');
   Check(Same(CodecDecode(pc, 0, QWord(Length(d))), d), 'fast, one stream: back');
   Check(Same(CodecDecode(pf, 0, QWord(Length(a))), a), 'fast: back byte for byte');

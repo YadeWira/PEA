@@ -168,14 +168,68 @@ static void versions(const unsigned char *pea, size_t pn) {
   printf("what a newer PEA wrote: PEA_E_VERSION (.pea format, filter version and records)\n");
 }
 
+/* the levels: PEA_LEVEL_DEFAULT is pea_compress's and pea_filter_encode's
+   bytes, PEA_LEVEL_FAST others that come back, the same on 1 and 4
+   threads; any other level refused */
+static void levels(const unsigned char *d, size_t n, const void *want, size_t wn, const char *name) {
+  void *p = 0, *q = 0, *back = 0;
+  size_t pn = 0, qn = 0, bn = 0;
+  check(pea_compress_level(d, n, &p, &pn, 1, PEA_LEVEL_DEFAULT) == PEA_OK && pn == wn && !memcmp(p, want, wn),
+        "the default level: pea_compress's bytes", name);
+  pea_free(p); p = 0;
+  int r = pea_compress_level(d, n, &p, &pn, 1, PEA_LEVEL_FAST);
+  check(r == PEA_OK || r == PEA_E_NOT_TAKEN, "the fast level", name);
+  if (r == PEA_OK) {
+    check(pn < n && !(pn == wn && !memcmp(p, want, wn)), "the fast level: smaller, and not the default's bytes", name);
+    check(pea_compress_level(d, n, &q, &qn, 4, PEA_LEVEL_FAST) == PEA_OK && qn == pn && !memcmp(p, q, pn),
+          "the fast level: the same bytes on 4 threads", name);
+    check(pea_decompress(p, pn, &back, &bn, 0, 2) == PEA_OK && bn == n && !memcmp(back, d, n),
+          "the fast level: back", name);
+    pea_free(back); pea_free(q);
+    printf("%s: fast %zu bytes, default %zu\n", name, pn, wn);
+  }
+  pea_free(p);
+  static const int bad[] = {-1, 0, 3, 100};
+  for (int k = 0; k < 4; k++) {
+    src_t in = {d, n, 0, 4096};
+    dst_t e = {0};
+    p = (void *)1; pn = 1;
+    check(pea_compress_level(d, n, &p, &pn, 1, bad[k]) == PEA_E_ARG && !p && !pn, "another level: PEA_E_ARG", name);
+    check(pea_filter_encode_level(rd, &in, wr, &e, 1, bad[k]) == PEA_E_ARG && !e.n, "filter, another level: PEA_E_ARG", name);
+    free(e.d);
+  }
+}
+
+/* the filter at the fast level: back, the same on 1 and 4 threads, and the
+   default level is pea_filter_encode's stream */
+static void filter_levels(const unsigned char *d, size_t n) {
+  dst_t e[4] = {{0}}, b = {0};
+  static const int th[] = {1, 4, 2, 2}, lv[] = {PEA_LEVEL_FAST, PEA_LEVEL_FAST, PEA_LEVEL_DEFAULT, 0};
+  for (int k = 0; k < 4; k++) {
+    src_t in = {d, n, 0, 4096};
+    int r = lv[k] ? pea_filter_encode_level(rd, &in, wr, &e[k], th[k], lv[k]) : pea_filter_encode(rd, &in, wr, &e[k], th[k]);
+    check(r == PEA_OK, "filter at a level", "");
+  }
+  check(e[0].n == e[1].n && !memcmp(e[0].d, e[1].d, e[0].n), "filter, fast: the same stream on 1 and 4 threads", "");
+  check(e[2].n == e[3].n && !memcmp(e[2].d, e[3].d, e[2].n), "filter, default level: pea_filter_encode's stream", "");
+  src_t in = {e[0].d, e[0].n, 0, 1000};
+  check(pea_filter_decode(rd, &in, wr, &b, 3) == PEA_OK && b.n == n && !memcmp(b.d, d, n), "filter, fast: back", "");
+  size_t before, first;
+  int f1 = records(e[0].d, e[0].n, &before, &first);
+  if (f1 > 0) check(e[0].n < n && !(e[0].n == e[2].n && !memcmp(e[0].d, e[2].d, e[0].n)), "filter, fast: smaller, another stream", "");
+  printf("filter: %zu -> %zu bytes fast, %zu default\n", n, e[0].n, e[2].n);
+  for (int k = 0; k < 4; k++) free(e[k].d);
+  free(b.d);
+}
+
 /* ---------- threads ---------- */
 
-typedef struct { const unsigned char *d; size_t n; void *out; size_t on; int r; } work_t;
+typedef struct { const unsigned char *d; size_t n; void *out; size_t on; int r, level; } work_t;
 
 #ifdef _WIN32
 static DWORD WINAPI worker(LPVOID arg) {
   work_t *w = arg;
-  w->r = pea_compress(w->d, w->n, &w->out, &w->on, 1);
+  w->r = pea_compress_level(w->d, w->n, &w->out, &w->on, 1, w->level ? w->level : PEA_LEVEL_DEFAULT);
   return 0;
 }
 static void run_threads(work_t *w, int n) {
@@ -186,7 +240,7 @@ static void run_threads(work_t *w, int n) {
 #else
 static void *worker(void *arg) {
   work_t *w = arg;
-  w->r = pea_compress(w->d, w->n, &w->out, &w->on, 1);
+  w->r = pea_compress_level(w->d, w->n, &w->out, &w->on, 1, w->level ? w->level : PEA_LEVEL_DEFAULT);
   return 0;
 }
 static void run_threads(work_t *w, int n) {
@@ -196,10 +250,29 @@ static void run_threads(work_t *w, int n) {
 }
 #endif
 
+/* both levels at once on 8 threads: each keeps to its own */
+static void mixed_levels(const unsigned char *d, size_t n, const void *want, size_t wn, const char *name) {
+  work_t w[8];
+  void *f = 0;
+  size_t fn = 0;
+  int bad = 0, r = pea_compress_level(d, n, &f, &fn, 1, PEA_LEVEL_FAST);
+  memset(w, 0, sizeof w);
+  for (int k = 0; k < 8; k++) { w[k].d = d; w[k].n = n; w[k].level = k & 1 ? PEA_LEVEL_FAST : PEA_LEVEL_DEFAULT; }
+  run_threads(w, 8);
+  for (int k = 0; k < 8; k++) {
+    if (k & 1) bad += w[k].r != r || (r == PEA_OK && (w[k].on != fn || memcmp(w[k].out, f, fn)));
+    else bad += w[k].r != PEA_OK || w[k].on != wn || memcmp(w[k].out, want, wn);
+    pea_free(w[k].out);
+  }
+  check(bad == 0, "both levels at once on 8 threads: each its own bytes", name);
+  pea_free(f);
+}
+
 /* the same file from 4 threads at once, 2 rounds, then 8 threads one after
    another: the same bytes as on the main thread, every time */
 static void threads_test(const unsigned char *d, size_t n, const void *want, size_t wn, const char *name) {
   work_t w[16];
+  memset(w, 0, sizeof w);
   int bad = 0;
   for (int round = 0; round < 2; round++) {
     for (int k = 0; k < 4; k++) { w[k].d = d; w[k].n = n; w[k].out = 0; w[k].on = 0; w[k].r = -1; }
@@ -374,7 +447,8 @@ int main(int argc, char **argv) {
       check(pea_compress(d, n, &p2, &pn2, 1) == PEA_OK && pn2 == pn && memcmp(p2, p, pn) == 0,
             "the same bytes on 1 thread", argv[a]);
       pea_free(p2);
-      if (!threaded && n < (1u << 20)) { threads_test(d, n, p, pn, argv[a]); threaded = 1; }
+      if (n < (1u << 20)) levels(d, n, p, pn, argv[a]);
+      if (!threaded && n < (1u << 20)) { threads_test(d, n, p, pn, argv[a]); mixed_levels(d, n, p, pn, argv[a]); threaded = 1; }
       taken++; insum += n; outsum += pn;
       r = pea_decompress(p, pn, &back, &bn, 0, 2);
       check(r == PEA_OK && bn == n && memcmp(back, d, n) == 0, "decompress", argv[a]);
@@ -442,6 +516,7 @@ int main(int argc, char **argv) {
     x = make_elf(&n, &ext); made("a made ELF32 (big-endian)", x, n, ext); free(x);
     x = make_macho(&n, &ext); made("a made Mach-O 64", x, n, ext); free(x);
   }
+  filter_levels(all, alln);
   static const size_t steps[] = {1 << 20, 4096, 1000, 7, 1};
   dst_t enc = {0};
   for (unsigned s = 0; s < sizeof steps / sizeof steps[0]; s++) {

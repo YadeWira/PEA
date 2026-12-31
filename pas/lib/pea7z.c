@@ -53,8 +53,19 @@ typedef struct { uint32_t d1; uint16_t d2, d3; uint8_t d4[8]; } guid_t;
 enum { VT_EMPTY = 0, VT_BOOL = 11, VT_UI4 = 19, VT_UI8 = 21, VT_BSTR = 8 };
 typedef struct {
   uint16_t vt, r1, r2, r3;
-  union { uint64_t u64; uint32_t u32; int16_t b; void *p; } v;
+  union { uint64_t u64; uint32_t u32; int16_t b; void *p;
+#ifdef _WIN64
+    struct { uint32_t n; void *p; } ca;       /* CAUB and its kind: they make Windows' 24 bytes */
+#endif
+  } v;
 } propvariant_t;
+/* SetCoderProperties gets an array of them */
+#ifdef _WIN64
+enum { PV_SIZE = 24 };
+#else
+enum { PV_SIZE = 16 };
+#endif
+_Static_assert(sizeof(propvariant_t) == PV_SIZE, "PROPVARIANT's size");
 
 /* what pealib.pas gives: a BSTR the way this platform's 7-Zip frees it
    (Windows: OLE's SysAllocStringByteLen; elsewhere 7-Zip's own layout, a
@@ -71,7 +82,7 @@ void pea7z_host(const host7z_t *h) { H7 = *h; }
 
 typedef ptrdiff_t (PEA_CALL *pea_read_fn)(void *ctx, void *buf, size_t size);
 typedef int (PEA_CALL *pea_write_fn)(void *ctx, const void *buf, size_t size);
-int peafilter_encode(pea_read_fn read, void *read_ctx, pea_write_fn write, void *write_ctx, int threads);
+int peafilter_encode(pea_read_fn read, void *read_ctx, pea_write_fn write, void *write_ctx, int threads, int level);
 int peafilter_decode(pea_read_fn read, void *read_ctx, pea_write_fn write, void *write_ctx, int threads);
 
 /* The method: the filter (peafilter.c), one stream, which goes on to the
@@ -96,7 +107,10 @@ static int is_iunknown(const guid_t *g) {
   for (int k = 0; k < 8; k++) if (g->d4[k] != d4[k]) return 0;
   return 1;
 }
-enum { G_STREAM = 3, G_CODER = 4, S_CODER = 0x05, S_CODER2 = 0x18, S_PROGRESS = 0x04, S_CODER_MT = 0x25 };
+enum { G_STREAM = 3, G_CODER = 4, S_CODER = 0x05, S_CODER2 = 0x18, S_PROGRESS = 0x04, S_CODER_MT = 0x25, S_CODER_PROPS = 0x20 };
+/* NCoderPropID: kNumThreads (-m0=PEA1:mt2) and kLevel (-mx, or
+   -m0=PEA1:x1), 0 to 9 */
+enum { PROP_THREADS = 13, PROP_LEVEL = 15 };
 
 /* ---------- the streams 7-Zip hands in ---------- */
 
@@ -207,15 +221,24 @@ typedef struct {
   uint32_t (COMCALL *Release)(void *);
   HRESULT (COMCALL *SetNumberOfThreads)(void *, uint32_t threads);
 } coder_mt_vt;
+typedef struct {
+  HRESULT (COMCALL *QueryInterface)(void *, const guid_t *, void **);
+  uint32_t (COMCALL *AddRef)(void *);
+  uint32_t (COMCALL *Release)(void *);
+  HRESULT (COMCALL *SetCoderProperties)(void *, const uint32_t *ids, const propvariant_t *props, uint32_t n);
+} coder_props_vt;
 struct coder {
   const coder_vt *vt;
   const coder_mt_vt *mt_vt;    /* ICompressSetCoderMt: a second table, at &c->mt_vt */
+  const coder_props_vt *props_vt;  /* ICompressSetCoderProperties (the encoder's), a third */
   int32_t refs;
   int encode, streams;
   int threads;
+  int level;                   /* pea.h's PEA_LEVEL_* */
 };
 
 static coder_t *from_mt(void *p) { return (coder_t *)((char *)p - offsetof(coder_t, mt_vt)); }
+static coder_t *from_props(void *p) { return (coder_t *)((char *)p - offsetof(coder_t, props_vt)); }
 
 static HRESULT COMCALL c_query(coder_t *c, const guid_t *iid, void **out);
 /* a plain count, as 7-Zip's own coders keep it (CMyUnknownImp): a coder is
@@ -234,7 +257,7 @@ static HRESULT COMCALL c_code(coder_t *c, instream_t *in, outstream_t *out, cons
   if (!H7.room()) return E_OUTOFMEMORY;
   run_t r = {progress, 0, 0, REPORT_EVERY, S_OK};
   io_t io = {in, out, &r};
-  int res = c->encode ? peafilter_encode(io_read, &io, io_write, &io, c->threads)
+  int res = c->encode ? peafilter_encode(io_read, &io, io_write, &io, c->threads, c->level)
                       : peafilter_decode(io_read, &io, io_write, &io, c->threads);
   return result(&r, res);
 }
@@ -248,14 +271,33 @@ static HRESULT COMCALL m_threads(void *p, uint32_t threads) {
   return S_OK;
 }
 
+/* 7-Zip's level, 0 to 9 (5 by default), as PEA's: 1 (the command's -m1) up
+   to 3, 2 (the default) from 4 on, or without one. Its threads as
+   SetNumberOfThreads's. Any other property says nothing to PEA: S_OK. */
+static HRESULT COMCALL p_query(void *p, const guid_t *iid, void **out) { return c_query(from_props(p), iid, out); }
+static uint32_t COMCALL p_addref(void *p) { return c_addref(from_props(p)); }
+static uint32_t COMCALL p_release(void *p) { return c_release(from_props(p)); }
+static HRESULT COMCALL p_set(void *p, const uint32_t *ids, const propvariant_t *props, uint32_t n) {
+  coder_t *c = from_props(p);
+  if (n && (!ids || !props)) return E_INVALIDARG;
+  for (uint32_t k = 0; k < n; k++) {
+    if (props[k].vt != VT_UI4) continue;
+    if (ids[k] == PROP_LEVEL) c->level = props[k].v.u32 <= 3 ? 1 : 2;
+    if (ids[k] == PROP_THREADS) m_threads(&c->mt_vt, props[k].v.u32);
+  }
+  return S_OK;
+}
+
 static const coder_vt CODER_VT = {c_query, c_addref, c_release, c_code};
 static const coder_mt_vt CODER_MT_VT = {m_query, m_addref, m_release, m_threads};
+static const coder_props_vt CODER_PROPS_VT = {p_query, p_addref, p_release, p_set};
 
 static HRESULT COMCALL c_query(coder_t *c, const guid_t *iid, void **out) {
   if (!out) return E_INVALIDARG;
   *out = 0;
   if (is_iunknown(iid) || is_7zip_iid(iid, G_CODER, S_CODER)) *out = c;
   else if (is_7zip_iid(iid, G_CODER, S_CODER_MT)) *out = &c->mt_vt;
+  else if (c->encode && is_7zip_iid(iid, G_CODER, S_CODER_PROPS)) *out = &c->props_vt;
   else return E_NOINTERFACE;
   c_addref(c);
   return S_OK;
@@ -270,7 +312,7 @@ static HRESULT new_coder(uint32_t index, int encode, const guid_t *iid, void **o
   if (!c) return E_OUTOFMEMORY;
   c->streams = (int)METHODS[index].streams;
   c->vt = &CODER_VT;
-  c->mt_vt = &CODER_MT_VT; c->refs = 1; c->encode = encode;
+  c->mt_vt = &CODER_MT_VT; c->props_vt = &CODER_PROPS_VT; c->level = 2; c->refs = 1; c->encode = encode;
   /* extracting, 7-Zip tells only the first coder of the chain that takes
      it (LZMA2 or zstd) how many threads to use; PEA uses the processors */
   c->threads = H7.threads > 0 ? H7.threads : 1;

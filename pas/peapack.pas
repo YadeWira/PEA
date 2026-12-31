@@ -64,8 +64,9 @@ function PeaOpen(const c: TBytes; out h: TPeaHeader; out why: string): Boolean;
 
 { The original file -> .pea. verify: decode the result and compare it
   with the input before handing it out (pea a --no-verify: False; x checks
-  the hash in any case). Raises EPeaVerify when it does not come back. }
-function Pack(const original: TBytes; out pea: TBytes; verify: Boolean = True): TPackResult;
+  the hash in any case). Raises EPeaVerify when it does not come back.
+  fast: pea a -m1. }
+function Pack(const original: TBytes; out pea: TBytes; verify: Boolean = True; fast: Boolean = False): TPackResult;
 
 { .pea -> the original. maxOutput: the largest original accepted. With
   ukHashMismatch and ukSizeMismatch, `original` holds what was decoded (for
@@ -140,7 +141,7 @@ end;
 { verify: the model's streams decoded back as they are coded (on a spare
   thread when there is one: peablocks), then the whole .pea decoded with
   what they gave, every other step run on its bytes, and compared. }
-function Pack(const original: TBytes; out pea: TBytes; verify: Boolean): TPackResult;
+function Pack(const original: TBytes; out pea: TBytes; verify, fast: Boolean): TPackResult;
 var back, md: TBytes;
 begin
   pea := nil;
@@ -148,13 +149,13 @@ begin
   StageEnter(stEncode);
   if verify then begin
     try
-      pea := PeaEncodeChecked(original, Result.stats, md);
+      pea := PeaEncodeChecked(original, Result.stats, md, fast);
     except
       on e: ECmCheck do
         raise EPeaVerify.Create('the coded stream does not decode back to the input: ' + e.Message);
     end;
   end else
-    pea := PeaEncode(original, Result.stats);
+    pea := PeaEncode(original, Result.stats, fast);
   Result.stored := (pea[5] and PEA_FLAG_STORED) <> 0;
   if verify then begin
     StageEnter(stVerify);

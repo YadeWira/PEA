@@ -77,6 +77,17 @@ const char *PEA_CALL pea_version(void);
    in_size), to free with pea_free(). */
 int PEA_CALL pea_compress(const void *in, size_t in_size, void **out, size_t *out_size, int threads);
 
+/* The levels, the command's -m1 and -m2. PEA_LEVEL_FAST codes with LZMA in
+   the model's place: much sooner, above all to extract, and larger;
+   PEA_LEVEL_DEFAULT, the model, is what pea_compress and pea_filter_encode
+   do. Extracting takes no level; 0.4.1 and earlier do not read what
+   PEA_LEVEL_FAST wrote. */
+enum { PEA_LEVEL_FAST = 1, PEA_LEVEL_DEFAULT = 2 };
+
+/* pea_compress at a level; another level: PEA_E_ARG */
+int PEA_CALL pea_compress_level(const void *in, size_t in_size, void **out, size_t *out_size, int threads,
+                                int level);
+
 /* A .pea -> the original, checked against its size and hash. Also a .pea
    the `pea` command stored (flag "stored"). max_size caps the original's
    size (0: no cap but the library's own, 2^31; above the cap:
@@ -96,6 +107,9 @@ typedef int (PEA_CALL *pea_write_fn)(void *ctx, const void *buf, size_t size);
    many executables are coded at once. */
 int PEA_CALL pea_filter_encode(pea_read_fn read, void *read_ctx, pea_write_fn write, void *write_ctx,
                                int threads);
+/* pea_filter_encode at a level (above); another level: PEA_E_ARG */
+int PEA_CALL pea_filter_encode_level(pea_read_fn read, void *read_ctx, pea_write_fn write, void *write_ctx,
+                                     int threads, int level);
 /* The filter's stream, read -> the original bytes, written. PEA_E_VERSION:
    a newer PEA wrote it (a filter version or a record it does not know, or a
    file's .pea of a later format); what came before it may have

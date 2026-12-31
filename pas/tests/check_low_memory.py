@@ -10,7 +10,8 @@ Each file goes through the library's four functions with 1 and 4 threads, in
 a process of its own for each limit: RLIMIT_AS at what it has plus so many
 KB. The limited call is the first in the process. A limit where the process
 ends fails the test if it does so three times in a row: FreePascal's start
-of a thread has a gap that cannot be closed from here. Linux."""
+of a thread has a gap that cannot be closed from here. LEVEL=1 in the
+environment tries the fast level (pea_compress_level's). Linux."""
 import collections, ctypes as C, os, resource, signal, sys
 from concurrent.futures import ThreadPoolExecutor
 
@@ -18,6 +19,7 @@ READ = C.CFUNCTYPE(C.c_ssize_t, C.c_void_p, C.c_void_p, C.c_size_t)
 WRITE = C.CFUNCTYPE(C.c_int, C.c_void_p, C.c_void_p, C.c_size_t)
 WRONG, AFTER, FAILED = 1, 2, 10
 OPS = 'compress', 'decompress', 'filter', 'unfilter'
+LEVEL = int(os.environ.get('LEVEL', '2'))
 AS, NONE = resource.RLIMIT_AS, resource.RLIM_INFINITY
 
 
@@ -27,7 +29,8 @@ def caller(lib, op, data, threads):
     if op in ('compress', 'decompress'):
         args = [data, C.c_size_t(len(data)), C.byref(out), C.byref(size)]
         args += [C.c_size_t(0)] if op == 'decompress' else []
-        run = lib.pea_compress if op == 'compress' else lib.pea_decompress
+        run = lib.pea_compress_level if op == 'compress' else lib.pea_decompress
+        last = [threads, LEVEL] if op == 'compress' else [threads]
 
         def result(k):
             if k:
@@ -35,7 +38,7 @@ def caller(lib, op, data, threads):
             b = C.string_at(out, size.value)
             lib.pea_free(out)
             return b
-        return lambda: run(*args, threads), result
+        return lambda: run(*args, *last), result
     buf, src, at = C.create_string_buffer(room), C.create_string_buffer(data, len(data)), [0, 0]
 
     def read(_, p, n):
@@ -51,11 +54,12 @@ def caller(lib, op, data, threads):
         at[1] += n
         return 0
     r, w = READ(read), WRITE(write)
-    run = lib.pea_filter_encode if op == 'filter' else lib.pea_filter_decode
+    run = lib.pea_filter_encode_level if op == 'filter' else lib.pea_filter_decode
+    last = [threads, LEVEL] if op == 'filter' else [threads]
 
     def call():
         at[0] = at[1] = 0
-        return run(r, None, w, None, threads)
+        return run(r, None, w, None, *last)
     return call, lambda k: None if k else C.string_at(buf, at[1])
 
 
@@ -138,5 +142,5 @@ for (op, t), c in seen.items():
     if op != 'filter' and not c[FAILED + 3]:
         bad += 1
         print('FAIL: %s: the limits test nothing' % op)
-print('low memory: %d calls, %d had enough, %d failures' % (len(jobs), sum(c[0] for c in seen.values()), bad))
+print('low memory, level %d: %d calls, %d had enough, %d failures' % (LEVEL, len(jobs), sum(c[0] for c in seen.values()), bad))
 sys.exit(bad > 0)

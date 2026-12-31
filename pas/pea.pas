@@ -25,7 +25,7 @@ program pea;
 uses
   {$ifdef UNIX} cthreads, BaseUnix, {$endif}
   {$ifdef MSWINDOWS} Windows, {$endif}
-  SysUtils, Classes, peablake3, peaformat, peapack, peafs, peathread, pealimits, peablocks, peacodec, peaexe,
+  SysUtils, Classes, peablake3, peaformat, peapack, peafs, peathread, pealimits, peablocks, peaexe,
   { the commands for reporting and checking (doc/CLI.md); each format's
     info provider registers itself, the .pea's first (a stored .pea holds
     the file as it is) }
@@ -39,7 +39,7 @@ var
   inputs: TStringList;
   outArg: string;          { -o: a name, or a directory }
   outDir: string;          { --output-dir }
-  force, keepCorrupt, dryRun, quiet, noVerify, cleanTemps, modeGiven: Boolean;
+  force, keepCorrupt, dryRun, quiet, noVerify, cleanTemps, modeGiven, fastMode: Boolean;
   threads: Integer;
   { --stats, --json; report's --with-file; bench's -r }
   stats, jsonOut, withFile: Boolean;
@@ -312,7 +312,7 @@ var i: Integer; a, v: string; n: Integer; onlyFiles: Boolean;
 begin
   command := cmNone; inputs := TStringList.Create;
   outArg := ''; outDir := ''; force := False; keepCorrupt := False; dryRun := False; quiet := False;
-  noVerify := False; cleanTemps := False; modeGiven := False;
+  noVerify := False; cleanTemps := False; modeGiven := False; fastMode := False;
   stats := False; jsonOut := False; withFile := False; runs := 3; runsGiven := False; thGiven := False;
   cpuGiven := False;
   threads := DefaultThreads;
@@ -361,7 +361,7 @@ begin
     else if (a = '-q') or (a = '--quiet') then quiet := True
     else if a = '--keep-corrupt' then keepCorrupt := True
     else if a = '--no-verify' then noVerify := True
-    else if (a = '-m1') or (a = '-m2') then begin CodecFast := a = '-m1'; modeGiven := True; end
+    else if (a = '-m1') or (a = '-m2') then begin fastMode := a = '-m1'; modeGiven := True; end
     else if Copy(a, 1, 2) = '-m' then UsageError('"' + a + '": the modes are -m1 (fast) and -m2 (the default)')
     else if a = '--clean-temps' then cleanTemps := True
     else if a = '--no-sync' then SyncToDisk := False
@@ -854,7 +854,7 @@ var d, pea: TBytes; r: TPackResult; path: string;
 begin
   if not ReadWhole(f, d) then Exit;
   if PeaIsPea(d) then begin Fail(f + ': already a .pea'); Exit; end;
-  r := Pack(d, pea, not noVerify);
+  r := Pack(d, pea, not noVerify, fastMode);
   if not r.Ok then begin Fail(f + ': ' + r.Text); Exit; end;
   path := OutputPath(f, AName(f));
   if asyncCommit then begin
@@ -1283,7 +1283,7 @@ begin
   StagesOn := stats;
   case command of
     cmReport: Finish(DoReport);
-    cmBench: Finish(RunBench(inputs, runs, threads));
+    cmBench: Finish(RunBench(inputs, runs, threads, fastMode));
     { --cpu: that path alone }
     cmSelftest: Finish(RunSelftest(quiet, cpuGiven, cpuWanted));
   end;
