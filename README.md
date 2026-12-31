@@ -167,19 +167,24 @@ hash catches accidents, not tampering).
 
 ## Against archivers
 
-7-Zip 25.01 with PEA's plugin (`-m0=PEA1 -m1=LZMA2 -mf=off`, solid, 8
-threads) against 7-Zip alone (`-mx=9`, LZMA2 with its own BCJ2), every
-file extracted and compared:
+7-Zip 25.01 with PEA's plugin preparing the files (`-mx=9 -mf=off
+-m0=PEA1:x0 -m1=LZMA2`, solid) against 7-Zip alone (`-mx=9`, LZMA2 with
+its own BCJ2), every file extracted and compared:
 
 | set | 7-Zip + PEA | 7-Zip |
 |---|---|---|
-| 36 Linux programs, 33.2 MB | 23.17% | **17.64%** |
-| 72 Windows files, 42.8 MB | 35.17% | **33.73%** |
+| 70 Windows programs, 35.7 MB | **25.35%** | 28.55% |
+| 96 Windows files with installers, 305.1 MB | **73.73%** | 77.71% |
+| 66 UPX-packed programs, 230.9 MB | **71.76%** | 96.02% |
+| 38 Linux ARM64 programs, 13.1 MB | **17.73%** | 18.46% |
+| 36 Linux x86-64 programs, 33.2 MB | 17.68% | **17.64%** |
 
-In a solid archive 7-Zip alone wins: LZMA2 finds what similar programs
-share across files, and a `.pea` hides that. For single files, or
-programs that do not resemble each other, PEA is smaller (the table
-above). No zpaq-std plugin yet ([details][wLib]).
+Since 0.6.0. PEA opens each executable (UPX, deflate, calls, tables) and
+leaves the coding to LZMA2, which still finds what similar programs share.
+It costs time where there are streams to make again: the installers took 5
+times 7-Zip's processor time to pack and 8 times to extract, the UPX-packed
+ones 30 and over 200 times ([details][wLib]). For single files the `.pea` is
+smaller (the table above). No zpaq-std plugin yet.
 
 ## In 7-Zip and zpaq-std
 
@@ -187,14 +192,15 @@ above). No zpaq-std plugin yet ([details][wLib]).
 x86 for 32-bit) in the `Codecs` folder next to 7-Zip, and
 
 ```sh
-7z a -m0=PEA1 -m1=LZMA2 -mf=off programs.7z programs/
+7z a -mx=9 -mf=off -m0=PEA1:x0 -m1=LZMA2 programs.7z programs/
 ```
 
-(in 7-Zip's window: **Parameters** `0=PEA1 1=LZMA2 f=off`). `-mf=off`
+(in 7-Zip's window: **Parameters** `0=PEA1:x0 1=LZMA2 f=off`). `-mf=off`
 matters: without it 7-Zip puts its own BCJ2 first and PEA never sees an
 executable. PEA goes first in the chain as a filter: it finds the PE, ELF
-and Mach-O files of the solid block by their headers, recompresses each
-one that comes back byte for byte, and passes every other byte on
+and Mach-O files of the solid block by their headers, opens each one that
+comes back byte for byte, and passes every other byte on. `x0` prepares
+for LZMA2; `x1` codes with PEA's fast mode and `PEA1` alone with its model
 ([details][wLib]).
 
 **[zpaq-std](https://github.com/YadeWira/zpaq-std)**: not yet; PEA's model

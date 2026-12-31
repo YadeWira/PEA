@@ -110,7 +110,10 @@ the next byte. Anything the filter is unsure of goes through as bytes.
   not read: not taken). The end is the largest of: the ELF header, the
   program header table, each segment's `p_offset + p_filesz`, the section
   header table, each section's `sh_offset + sh_size` (not `SHT_NOBITS`,
-  not `SHT_NULL`).
+  not `SHT_NULL`). A file UPX packed goes on past that: when `UPX!` is in
+  its first 1024 bytes, the end is that of UPX's own header (36 bytes, its
+  checksum right) if one starts in the 4 MiB that follow, before any other
+  `7F 'ELF'`. Since 0.6.0: before, the filter did not find its streams.
 - **Mach-O**, one architecture (`FEEDFACE`, `FEEDFACF`, either byte
   order): `filetype` 1 to 12, 1 to 4096 load commands in `sizeofcmds` (at
   most 16 MiB), each at least 8 bytes and a multiple of 4, at least one
@@ -170,8 +173,8 @@ filter cannot tell an overlay from the next file of the archive, so the
 deflate streams of a file that comes right after an executable are opened
 as well. Everything is decoded back and compared before it is written.
 
-The streams' contents are at most 8 times the executable (or what follows
-it) and 4 MiB more, and a prepared `.pea` 256 MiB; the streams past that
+The contents of its UPX and deflate streams are at most 8 times the
+executable (or what follows it) and 4 MiB more, and a prepared `.pea` 256 MiB; the streams past that
 stay packed. Each is held whole while it is made and read back, two or
 three times over: a large installer may take some hundreds of MB, packing
 and extracting, where the other levels take about 150 MB a file. When
@@ -223,8 +226,8 @@ chain's; to set PEA1's alone, name it in the method:
 ```
 
 **For a set of programs `PEA1:x0` is the one to use**: the smallest
-archives on Windows and ARM64 programs, and the quickest of the three to
-extract. PEA1 has to be followed by a compressor there.
+archives on Windows programs, about 7-Zip's own size on Linux ones, and
+the quickest of the three to extract (the table below). PEA1 has to be followed by a compressor there.
 7-Zip keeps LZMA2's dictionary to the size of the files it was given
 (`-m1=LZMA2:d=256m` does not change that), and the installers' contents
 are larger once opened: of a few installers alike it misses some of what
@@ -235,25 +238,35 @@ PEA1 also takes its threads there (`PEA1:mt2`); any other option of a method
 archive written at the fast level ("Data Error"), nor one of 0.5.0 or
 earlier a prepared one ("Unsupported Method").
 
-Measured on 24/12/2026 with PEA 0.4.0 and 7-Zip 25.01 on Linux (`-mx=9
--mmt=8`, solid; the machine busy, so the times are rough), on copies of the
-executables under 4 MiB of PEA's benchmark sets, every file extracted and
-compared:
+Measured on 30 and 31/12/2026 with PEA 0.6.0 and 7-Zip 25.01 on Linux
+(`-mx=9 -mmt4`, solid, LZMA2 after PEA1), every archive extracted and
+compared. The first three sets are the executables under 4 MiB of PEA's
+benchmark sets, the last two those sets whole:
 
-| set | 7-Zip + PEA1 (`-mf=off -m0=PEA1 -m1=LZMA2`) | 7-Zip alone (LZMA2, with its BCJ2) |
-|---|---|---|
-| 36 Linux ELF files, 33,183,464 bytes | 7,688,757 (35 s / 18 s) | **5,855,129** (10 s / 0.5 s) |
-| 72 Windows files, 42,782,698 bytes | 15,046,858 (29 s / 12 s) | **14,429,391** (9 s / 0.7 s) |
+| set | 7-Zip alone (its BCJ2) | `PEA1:x0` | `PEA1:x1` | `PEA1` |
+|---|---|---|---|---|
+| 36 Linux x86-64 programs, 33,183,464 bytes | **5,855,075** | 5,867,395 | 9,309,876 | 7,688,708 |
+| 38 Linux ARM64 programs, 13,067,928 bytes | 2,412,806 | 2,316,721 | 2,615,550 | **2,270,959** |
+| 70 Windows programs, 35,732,033 bytes | 10,201,344 | **9,059,515** | 11,515,325 | 10,553,295 |
+| 96 Windows files with installers, 305,123,456 bytes | 237,114,127 | **224,981,097** | | |
+| 66 UPX-packed programs, 230,859,371 bytes | 221,660,990 | **165,657,592** | | |
 
-The fast level, measured on 30/12/2026 (7-Zip at `-mx=9`, `-mmt4`; six
-archives written at once, no turbo: only the ratios between the times mean
-something). The Windows set is another one, 70 files of 35,732,033 bytes;
-times are packing / extracting, in seconds of processor time:
+Seconds of processor time, packing / extracting (no turbo, a busy machine
+and not all measured at once: rough):
 
-| set | PEA1 `x1` + LZMA2 | PEA1 + LZMA2 | 7-Zip alone |
-|---|---|---|---|
-| 36 Linux ELF files | 9,309,876 (28 / 2.1) | 7,688,708 (259 / 162) | **5,855,081** (19 / 0.5) |
-| 70 Windows files | 11,515,325 (48 / 1.8) | 10,553,295 (176 / 96) | **10,201,356** (15 / 0.7) |
+| set | 7-Zip alone | `PEA1:x0` | `PEA1:x1` | `PEA1` |
+|---|---|---|---|---|
+| Linux x86-64 | 20 / 0.6 | 24 / 1.0 | 28 / 2.1 | 259 / 162 |
+| Linux ARM64 | 7 / 0.2 | 6 / 0.3 | 10 / 0.6 | 98 / 60 |
+| Windows | 16 / 0.7 | 60 / 1.6 | 48 / 1.8 | 176 / 96 |
+| Windows with installers | 86 / 5 | 443 / 39 | | |
+| UPX-packed | 62 / 3 | 1870 / 707 | | |
+
+Installers and UPX-packed programs take much longer: their streams have to
+be made again, packing (to check them) and extracting. On the installers 7z
+took 4.4 GB of memory packing against 2.3 GB alone, and 1.0 GB extracting
+against 0.4 GB; on the UPX-packed ones 4.0 GB packing and 1.7 GB
+extracting.
 
 The filter itself, in PEA 0.0.x, on a like set one after another with text between
 them, took every Linux file whole (33.2 MB to 8.6 MB of `.pea`), and 38 of
@@ -263,8 +276,7 @@ came back byte for byte, and the 32-bit library wrote the same filter
 stream as the 64-bit one. PEA beats xz file by file (`less`: 79,270
 bytes against 89,900 for `xz --x86 -9e`), but in a solid archive LZMA2
 also finds what similar executables share (four MinGW binutils, the
-Akonadi agents), which a `.pea` hides: on such sets 7-Zip alone wins for
-now.
+Akonadi agents), which a coded `.pea` hides and a prepared one does not.
 
 A stream a newer PEA wrote comes out of the plugin as "Unsupported Method"
 for the block's files, and damaged data as "Data Error". **The archive
