@@ -60,7 +60,8 @@ per segment:
             file's start)
     varint  length, even, > 0
 byte    model: 1 = one stream, 2 = in blocks; 3 and 4 (since 0.5.0) =
-        the same two with LZMA in the model's place; + 64 when the model is its
+        the same two with LZMA in the model's place; 0 (since 0.6.0; only
+        with the 64) = none, the data as it is; + 64 when the model is its
         version 2; + 32 (only with the 64) when it is version 2's
         ARM64 variant; + 128 when the data is filtered
 varint  data length: the sum of the segments' lengths (kind 0) and
@@ -71,8 +72,9 @@ if filtered (below):
 then:   each kind 2 segment's bytes, in order
 model 2 or 4: varint  block size, 2^20 .. 2^30, below the data length
          per block: varint its stream's length
+model 0: byte  padding, 0..15, then that many zero bytes
 the rest: the data, coded by the model (2 and 4: each block's stream,
-          in order)
+          in order; 0: the data itself, exactly its length)
 ```
 
 **Model versions.** Without the 64 the streams are the model's version 1
@@ -91,6 +93,15 @@ encoder writes it after its header, with no header and no end marker:
 lc = 3, pb = 2, and lp = 0, or 1 with the 32. Its length is known (what is
 left, or the block table's) and so is what it gives; the dictionary is
 the whole block. Earlier versions refuse these files ("an unknown model").
+
+**Model 0** (since 0.6.0) codes nothing: the data after the filters and
+E8/E9, for another compressor to take next (libpea's `PEA_LEVEL_PREPARE`,
+the 7-Zip plugin's `PEA1:x0`). Such a `.pea` is often larger than the
+original; the `pea` command reads it and does not write it. The padding is
+what puts the data at a multiple of 16 from the `.pea`'s first byte (a
+reader takes any). For bytes that are no executable the writer makes every
+stretch between the streams a kind 2 segment, so that E8/E9 leaves them
+alone. Earlier versions refuse these files ("an unknown model").
 
 **Model 2** (since 0.1.0). The data, after E8/E9, is cut into blocks of
 the block size (the last one what is left), and each is coded by the

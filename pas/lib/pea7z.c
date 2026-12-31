@@ -271,8 +271,8 @@ static HRESULT COMCALL m_threads(void *p, uint32_t threads) {
   return S_OK;
 }
 
-/* 7-Zip's level, 0 to 9 (5 by default), as PEA's: 1 (the command's -m1) up
-   to 3, 2 (the default) from 4 on, or without one. Its threads as
+/* 7-Zip's level, 0 to 9 (5 by default), as PEA's: 0 (prepared for the
+   method after it) at 0, 1 (the command's -m1) up to 3, 2 (the default) from 4 on, or without one. Its threads as
    SetNumberOfThreads's. Any other property says nothing to PEA: S_OK. */
 static HRESULT COMCALL p_query(void *p, const guid_t *iid, void **out) { return c_query(from_props(p), iid, out); }
 static uint32_t COMCALL p_addref(void *p) { return c_addref(from_props(p)); }
@@ -282,7 +282,7 @@ static HRESULT COMCALL p_set(void *p, const uint32_t *ids, const propvariant_t *
   if (n && (!ids || !props)) return E_INVALIDARG;
   for (uint32_t k = 0; k < n; k++) {
     if (props[k].vt != VT_UI4) continue;
-    if (ids[k] == PROP_LEVEL) c->level = props[k].v.u32 <= 3 ? 1 : 2;
+    if (ids[k] == PROP_LEVEL) c->level = !props[k].v.u32 ? 0 : props[k].v.u32 <= 3 ? 1 : 2;
     if (ids[k] == PROP_THREADS) m_threads(&c->mt_vt, props[k].v.u32);
   }
   return S_OK;

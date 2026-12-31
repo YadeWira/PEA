@@ -77,12 +77,17 @@ const char *PEA_CALL pea_version(void);
    in_size), to free with pea_free(). */
 int PEA_CALL pea_compress(const void *in, size_t in_size, void **out, size_t *out_size, int threads);
 
-/* The levels, the command's -m1 and -m2. PEA_LEVEL_FAST codes with LZMA in
+/* The levels: PEA_LEVEL_PREPARE leaves the coding to the caller's own
+   compressor (LZMA2, zstd...): the .pea holds the file's data as it is, its
+   UPX and deflate streams unpacked and its code and tables transformed, so
+   it may be larger than the file, and it is for compressing next, never to
+   keep. PEA_LEVEL_FAST and PEA_LEVEL_DEFAULT are the command's -m1 and -m2.
+   PEA_LEVEL_FAST codes with LZMA in
    the model's place: much sooner, above all to extract, and larger;
    PEA_LEVEL_DEFAULT, the model, is what pea_compress and pea_filter_encode
    do. Extracting takes no level; 0.4.1 and earlier do not read what
-   PEA_LEVEL_FAST wrote. */
-enum { PEA_LEVEL_FAST = 1, PEA_LEVEL_DEFAULT = 2 };
+   PEA_LEVEL_FAST wrote, nor 0.5.0 what PEA_LEVEL_PREPARE did. */
+enum { PEA_LEVEL_PREPARE = 0, PEA_LEVEL_FAST = 1, PEA_LEVEL_DEFAULT = 2 };
 
 /* pea_compress at a level; another level: PEA_E_ARG */
 int PEA_CALL pea_compress_level(const void *in, size_t in_size, void **out, size_t *out_size, int threads,

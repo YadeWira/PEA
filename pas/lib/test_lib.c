@@ -123,6 +123,13 @@ static int records(const unsigned char *e, size_t n, size_t *raw_before, size_t 
       if (!files) *first_size = (size_t)v[0];
       files++;
       p += (size_t)v[1];
+    } else if (t == 2) {                           /* prepared: its padding too */
+      if (!files) *first_size = (size_t)v[0];
+      files++;
+      if (p >= n || e[p] > 15) return -1;
+      p += 1 + (size_t)e[p];
+      if ((p & 15) || p > n) return -1;            /* where every one starts */
+      p += (size_t)v[1];
     } else return -1;
   }
 }
@@ -151,12 +158,12 @@ static void versions(const unsigned char *pea, size_t pn) {
   check(filter_result(f1end, sizeof f1end) == PEA_OK, "filter version 1, empty", "");
   check(filter_result(f1cut, sizeof f1cut) == PEA_E_DATA, "filter version 1 cut short: PEA_E_DATA", "");
   bad = 0;
-  for (int t = 0x02; t < 0xFF; t++) {
+  for (int t = 0x03; t < 0xFF; t++) {
     /* a raw record first, then the unknown one */
     unsigned char s1[] = {'P', 'E', 'A', 'F', 1, 0x00, 0x01, 'x', (unsigned char)t, 0x01, 0x01, 0xFF};
     bad += filter_result(s1, sizeof s1) != PEA_E_VERSION;
   }
-  check(bad == 0, "filter records 02 to FE: PEA_E_VERSION", "");
+  check(bad == 0, "filter records 03 to FE: PEA_E_VERSION", "");
   bad = 0;
   for (int v = 2; v < 256; v++) {
     /* a file of 100 bytes whose .pea (30 bytes, a header alone) is of format v */
@@ -188,8 +195,27 @@ static void levels(const unsigned char *d, size_t n, const void *want, size_t wn
     pea_free(back); pea_free(q);
     printf("%s: fast %zu bytes, default %zu\n", name, pn, wn);
   }
+  pea_free(p); p = 0; back = 0;
+  /* prepared: larger than the file, back, the same on 4 threads */
+  check(pea_compress_level(d, n, &p, &pn, 1, PEA_LEVEL_PREPARE) == PEA_OK && pn > wn, "prepared", name);
+  q = 0;
+  check(pea_compress_level(d, n, &q, &qn, 4, PEA_LEVEL_PREPARE) == PEA_OK && qn == pn && !memcmp(p, q, pn),
+        "prepared: the same bytes on 4 threads", name);
+  check(pea_decompress(p, pn, &back, &bn, 0, 2) == PEA_OK && bn == n && !memcmp(back, d, n), "prepared: back", name);
+  pea_free(back); pea_free(q);
+  if (p && n <= SMALL) {                           /* damage: caught by the hash, or refused */
+    int taken = 0;
+    for (size_t k = 0; k < pn; k += pn / 40 + 1) {
+      ((unsigned char *)p)[k] ^= 0x55;
+      back = 0;
+      taken += pea_decompress(p, pn, &back, &bn, 0, 1) == PEA_OK;
+      pea_free(back);
+      ((unsigned char *)p)[k] ^= 0x55;
+    }
+    check(!taken, "prepared, damaged: refused", name);
+  }
   pea_free(p);
-  static const int bad[] = {-1, 0, 3, 100};
+  static const int bad[] = {-1, -100, 3, 100};
   for (int k = 0; k < 4; k++) {
     src_t in = {d, n, 0, 4096};
     dst_t e = {0};
@@ -203,11 +229,12 @@ static void levels(const unsigned char *d, size_t n, const void *want, size_t wn
 /* the filter at the fast level: back, the same on 1 and 4 threads, and the
    default level is pea_filter_encode's stream */
 static void filter_levels(const unsigned char *d, size_t n) {
-  dst_t e[4] = {{0}}, b = {0};
-  static const int th[] = {1, 4, 2, 2}, lv[] = {PEA_LEVEL_FAST, PEA_LEVEL_FAST, PEA_LEVEL_DEFAULT, 0};
-  for (int k = 0; k < 4; k++) {
+  dst_t e[6] = {{0}}, b = {0};
+  static const int th[] = {1, 4, 2, 2, 1, 4},
+    lv[] = {PEA_LEVEL_FAST, PEA_LEVEL_FAST, PEA_LEVEL_DEFAULT, -1, PEA_LEVEL_PREPARE, PEA_LEVEL_PREPARE};
+  for (int k = 0; k < 6; k++) {
     src_t in = {d, n, 0, 4096};
-    int r = lv[k] ? pea_filter_encode_level(rd, &in, wr, &e[k], th[k], lv[k]) : pea_filter_encode(rd, &in, wr, &e[k], th[k]);
+    int r = lv[k] >= 0 ? pea_filter_encode_level(rd, &in, wr, &e[k], th[k], lv[k]) : pea_filter_encode(rd, &in, wr, &e[k], th[k]);
     check(r == PEA_OK, "filter at a level", "");
   }
   check(e[0].n == e[1].n && !memcmp(e[0].d, e[1].d, e[0].n), "filter, fast: the same stream on 1 and 4 threads", "");
@@ -217,8 +244,14 @@ static void filter_levels(const unsigned char *d, size_t n) {
   size_t before, first;
   int f1 = records(e[0].d, e[0].n, &before, &first);
   if (f1 > 0) check(e[0].n < n && !(e[0].n == e[2].n && !memcmp(e[0].d, e[2].d, e[0].n)), "filter, fast: smaller, another stream", "");
-  printf("filter: %zu -> %zu bytes fast, %zu default\n", n, e[0].n, e[2].n);
-  for (int k = 0; k < 4; k++) free(e[k].d);
+  check(e[4].n == e[5].n && !memcmp(e[4].d, e[5].d, e[4].n), "filter, prepared: the same stream on 1 and 4 threads", "");
+  src_t in2 = {e[4].d, e[4].n, 0, 1000};
+  free(b.d); memset(&b, 0, sizeof b);
+  check(pea_filter_decode(rd, &in2, wr, &b, 3) == PEA_OK && b.n == n && !memcmp(b.d, d, n), "filter, prepared: back", "");
+  int f0 = records(e[4].d, e[4].n, &before, &first);
+  check(f0 >= f1, "filter, prepared: every file, and what follows them", "");
+  printf("filter: %zu -> %zu bytes fast, %zu default, %zu prepared (%d files)\n", n, e[0].n, e[2].n, e[4].n, f0);
+  for (int k = 0; k < 6; k++) free(e[k].d);
   free(b.d);
 }
 
@@ -423,17 +456,56 @@ static void made(const char *name, unsigned char *x, size_t n, size_t extent) {
   free(t);
 }
 
+/* an installer: an executable, then d, which holds deflate streams. Prepared,
+   both are records; at the other levels d is raw. The same stream whatever
+   the reads and the threads, and back; with every cut and some damage, no
+   crash and never other bytes taken for good */
+static void installer(const unsigned char *d, size_t n) {
+  size_t xn, ext, before, first;
+  unsigned char *x = make_pe(&xn, &ext), *t = malloc(ext + n);
+  memcpy(t, x, ext); memcpy(t + ext, d, n);
+  static const size_t steps[] = {1 << 20, 4096, 7, 1};
+  dst_t e[4] = {{0}}, m = {0};
+  for (int k = 0; k < 4; k++) {
+    src_t in = {t, ext + n, 0, steps[k]};
+    check(pea_filter_encode_level(rd, &in, wr, &e[k], 1 + k, PEA_LEVEL_PREPARE) == PEA_OK, "installer, prepared", "");
+    check(e[k].n == e[0].n && !memcmp(e[k].d, e[0].d, e[0].n), "installer: the same stream whatever the reads", "");
+    src_t in2 = {e[k].d, e[k].n, 0, steps[k]};
+    dst_t b = {0};
+    check(pea_filter_decode(rd, &in2, wr, &b, 1 + k) == PEA_OK && b.n == ext + n && !memcmp(b.d, t, b.n), "installer: back", "");
+    free(b.d);
+  }
+  int files = records(e[0].d, e[0].n, &before, &first);
+  check(files == 2 && before == 0 && first == ext, "installer: the executable and what follows it", "");
+  check(filter_round(t, ext + n, 4096, 2, &m) && records(m.d, m.n, &before, &first) == 1, "installer, default level: only the executable", "");
+  int wrong = 0;
+  for (size_t k = 0; k < e[0].n; k += e[0].n / 100 + 1) {
+    e[0].d[k] ^= 0x41;
+    src_t in = {e[0].d, e[0].n, 0, 1 << 20};
+    dst_t b = {0};
+    if (pea_filter_decode(rd, &in, wr, &b, 2) == PEA_OK) wrong++;   /* no raw bytes here: all is hashed */
+    free(b.d);
+    e[0].d[k] ^= 0x41;
+  }
+  for (size_t cut = 0; cut < e[0].n; cut += e[0].n / 23 + 1) wrong += filter_result(e[0].d, cut) == PEA_OK;
+  check(wrong == 0, "installer: damaged or cut, refused", "");
+  printf("an installer: %zu bytes, prepared %zu, %d records\n", ext + n, e[0].n, files);
+  for (int k = 0; k < 4; k++) free(e[k].d);
+  free(m.d); free(t); free(x);
+}
+
 int main(int argc, char **argv) {
   setvbuf(stdout, NULL, _IONBF, 0);   /* every line out at once, even if a check hangs */
   printf("%s\n", pea_version());
   unsigned char *all = 0, *sm = 0;
   size_t smn = 0, alln = 0, taken = 0, insum = 0, outsum = 0;
   unsigned seed = 1;
-  int versioned = 0, threaded = 0;
+  int versioned = 0, threaded = 0, setup = 0;
   for (int a = 1; a < argc; a++) {
     size_t n;
     unsigned char *d = slurp(argv[a], &n);
     if (!d) { check(0, "read", argv[a]); continue; }
+    if (strstr(argv[a], "setup.bin")) { installer(d, n); setup = 1; }
     void *p = 0, *back = 0;
     size_t pn = 0, bn = 0;
     int r = pea_compress(d, n, &p, &pn, 2);
@@ -493,6 +565,7 @@ int main(int argc, char **argv) {
   }
   printf("%zu of %d files taken: %zu -> %zu bytes as .pea\n", taken, argc - 1, insum, outsum);
   check(versioned, "a file PEA takes, for the version checks", "");
+  check(setup, "setup.bin, for the installer's checks", "");
   check(threaded, "a file PEA takes, for the thread checks", "");
   {                                                /* null pointers: an error, not a crash */
     static const unsigned char some[8] = {'M', 'Z', 0, 0, 0, 0, 0, 0};

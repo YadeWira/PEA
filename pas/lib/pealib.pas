@@ -25,7 +25,7 @@ library pea;
 
 uses
   {$ifdef unix}cthreads,{$endif}{$ifdef windows}peaheap,{$endif}
-  SysUtils, peareserve, peacpu, peaformat, peapack, peasysinfo, peablocks;
+  SysUtils, peareserve, peacpu, peacodec, peaformat, peapack, peasysinfo, peablocks;
 
 {$L peafilter.o}
 {$L pea7z.o}
@@ -40,7 +40,9 @@ const
   { pea_decompress's own cap on an original's size; pea_compress does not
     take a larger file, so that every .pea it gives opens again }
   MAX_ORIGINAL = QWord(1) shl 31;
-  { the levels, as the command's -m1 and -m2 }
+  { the levels: the data ready for another compressor; the command's -m1
+    and -m2 }
+  LEVEL_PREPARE = 0;
   LEVEL_FAST = 1;
   LEVEL_DEFAULT = 2;
   VERSION_TEXT: PChar = 'pea ' + PEA_VERSION;
@@ -58,13 +60,15 @@ type
     { decoding, not ok: 1 when the stream is of a later version
       (PEA_E_VERSION), 2 when there was no memory for it (PEA_E_MEMORY) }
     cause: LongInt;
+    { preparing: not an executable, but the bytes after one }
+    other: LongInt;
   end;
   PJob = ^TJob;
   { peafilter.c's host_t }
   THost = record
     alloc: function(size: SizeUInt): Pointer; cdecl;
     release: procedure(p: Pointer); cdecl;
-    { packing: 0 decoding; LEVEL_*, encoding at that level }
+    { packing: 0 decoding; encoding, LEVEL_* + 1 }
     poolOpen: function(threads, packing: LongInt): Pointer; cdecl;
     poolSubmit: procedure(pool: Pointer; job: PJob); cdecl;
     poolWait: procedure(pool: Pointer; job: PJob); cdecl;
@@ -179,20 +183,25 @@ end;
   would store it (the model does not make it smaller: the .pea's stored
   flag) or when the .pea is not smaller than a: the caller keeps a its own
   way. Also False for an empty file and one above MAX_ORIGINAL. }
-function EncodeVerified(const a: TBytes; out c: TBytes; level: LongInt): Boolean;
-var st: TPeaStats; back, md: TBytes;
+{ other: at LEVEL_PREPARE, bytes that are no executable (cmPrepareData) }
+function EncodeVerified(const a: TBytes; out c: TBytes; level: LongInt; other: Boolean = False): Boolean;
+const MODES: array[LEVEL_PREPARE..LEVEL_DEFAULT] of TCodecMode = (cmPrepare, cmFast, cmModel);
+var mode: TCodecMode; st: TPeaStats; back, md: TBytes;
 begin
   Result := False;
   c := nil;
   if (Length(a) = 0) or (QWord(Length(a)) > MAX_ORIGINAL) then Exit;
   { the model's streams checked as they are coded, then the rest decoded
     with what they gave (peapack's Pack does the same) }
+  mode := MODES[level];
+  if other then mode := cmPrepareData;
   try
-    c := PeaEncodeChecked(a, st, md, level = LEVEL_FAST);
+    c := PeaEncodeChecked(a, st, md, mode);
   except
     on ECmCheck do Exit;
   end;
-  if (Length(c) < PEA_HEADER) or ((c[5] and PEA_FLAG_STORED) <> 0) or (Length(c) >= Length(a)) then Exit;
+  if (Length(c) < PEA_HEADER) or ((c[5] and PEA_FLAG_STORED) <> 0) then Exit;
+  if (level <> LEVEL_PREPARE) and (Length(c) >= Length(a)) then Exit;
   back := PeaDecode(c, md);
   Result := SameBytes(back, a);
 end;
@@ -236,7 +245,7 @@ begin
   j.output := nil; j.outSize := 0; j.ok := 0; j.cause := 0;
   try
     if packing <> 0 then begin
-      if not EncodeVerified(InBytes(j.input, j.size), b, packing) then Exit;
+      if not EncodeVerified(InBytes(j.input, j.size), b, packing - 1, j.other <> 0) then Exit;
     end else begin
       c := InBytes(j.input, j.size);
       r := DecodeChecked(c, j.expected, b, declared);
@@ -456,7 +465,7 @@ end;
 function pea_compress_level(input: PByte; size: SizeUInt; output: PPByte; outSize: PSizeUInt;
                             threads, level: LongInt): LongInt; cdecl;
 begin
-  if (level < LEVEL_FAST) or (level > LEVEL_DEFAULT) then begin
+  if (level < LEVEL_PREPARE) or (level > LEVEL_DEFAULT) then begin
     if output <> nil then output^ := nil;
     if outSize <> nil then outSize^ := 0;
     Exit(PEA_E_ARG);
@@ -511,7 +520,7 @@ end;
 function pea_filter_encode_level(read: TReadFn; readCtx: Pointer; write: TWriteFn; writeCtx: Pointer;
                                  threads, level: LongInt): LongInt; cdecl;
 begin
-  if (level < LEVEL_FAST) or (level > LEVEL_DEFAULT) then Exit(PEA_E_ARG);
+  if (level < LEVEL_PREPARE) or (level > LEVEL_DEFAULT) then Exit(PEA_E_ARG);
   if not RoomForCall then Exit(PEA_E_MEMORY);
   try
     Result := peafilter_encode(read, readCtx, write, writeCtx, Threads1to64(threads), level);

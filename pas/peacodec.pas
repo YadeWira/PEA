@@ -52,6 +52,13 @@ uses SysUtils, peaupx, peacm, peablocks, peafilter, peadefl, peaswap;
 type
   ECodec = class(Exception);
 
+  { how the data is written: by the model; by LZMA (pea a -m1); or as it is,
+    for another compressor to take (libpea's PEA_LEVEL_PREPARE).
+    cmPrepareData: the same for bytes that are no executable (an
+    installer's archive): only the streams in them are touched, and there
+    is no payload (nil) when there are none }
+  TCodecMode = (cmModel, cmFast, cmPrepare, cmPrepareData);
+
   TCodecStats = record
     { UPX's }
     Streams: SizeInt;
@@ -62,9 +69,8 @@ type
   end;
 
 { The coded payload of a: its UPX streams unpacked (if any), and all of
-  it through the model. fast (pea a -m1): LZMA in the model's place, a
-  larger payload much sooner; decoding takes either. }
-function CodecEncode(const a: TBytes; out st: TCodecStats; fast: Boolean = False): TBytes;
+  it through the model, or as mode says; decoding takes any. }
+function CodecEncode(const a: TBytes; out st: TCodecStats; mode: TCodecMode = cmModel): TBytes;
 
 { The same payload, with the model's streams checked as they are coded
   (peablocks' CmCompressChecked: decoded back and compared). modelData is
@@ -72,7 +78,7 @@ function CodecEncode(const a: TBytes; out st: TCodecStats; fast: Boolean = False
   again, so that a check of the whole payload costs no second pass of the
   model. Raises ECmCheck when a stream does not come back. }
 function CodecEncodeChecked(const a: TBytes; out st: TCodecStats; out modelData: TBytes;
-  fast: Boolean = False): TBytes;
+  mode: TCodecMode = cmModel): TBytes;
 
 { The file a coded payload gives; at most cap bytes. Raises ECodec.
   modelData, when given, is what the model's streams decode to, already
@@ -83,6 +89,10 @@ function CodecDecode(const c: TBytes; first: SizeInt; cap: QWord; const modelDat
 implementation
 
 const
+  { a prepared payload's data starts at a multiple of this from the .pea's
+    first byte: LZMA's literals and matches follow the position }
+  DATA_ALIGN = 16;
+  HEADER_SIZE = 30;    { peaformat's PEA_HEADER, before the payload }
   SEG_RAW = 0;
   SEG_UPX = 1;
   SEG_STORE = 2;
@@ -105,7 +115,9 @@ const
   DEFL_BATCH_BYTES = 2 shl 20;
   MODEL_CM = 1;
   MODEL_CM_BLOCKS = 2;
-  { the same two with LZMA in the model's place; always with MODEL_V2 }
+  { no model: the data as it is; always with MODEL_V2 }
+  MODEL_NONE = 0;
+  { the first two with LZMA in the model's place; always with MODEL_V2 }
   MODEL_LZMA = 3;
   MODEL_LZMA_BLOCKS = 4;
   { added to the model byte: a list of table filters (peafilter) follows
@@ -310,7 +322,7 @@ type
     Stream: SizeInt;       { SEG_UPX, SEG_DEFLATE: index in the streams }
   end;
 
-function Encode(const original: TBytes; out st: TCodecStats; checked, fast: Boolean; out modelData: TBytes): TBytes;
+function Encode(const original: TBytes; out st: TCodecStats; checked: Boolean; mode: TCodecMode; out modelData: TBytes): TBytes;
 var
   { the original, with its swapped regions put right }
   a: TBytes;
@@ -407,7 +419,7 @@ var
     while q < p + len do begin
       n := p + len - q;
       if n > STORE_BLOCK then n := STORE_BLOCK;
-      if LooksCompressed(a, q, n) then AddSeg(SEG_STORE, q, n, -1) else AddSeg(SEG_RAW, q, n, -1);
+      if (mode = cmPrepareData) or LooksCompressed(a, q, n) then AddSeg(SEG_STORE, q, n, -1) else AddSeg(SEG_RAW, q, n, -1);
       Inc(q, n);
     end;
   end;
@@ -494,6 +506,7 @@ begin
   end;
   ss := UpxFindStreams(a);
   FindDs;
+  if (mode = cmPrepareData) and (ss = nil) and (nds = 0) then Exit;
   b.d := nil; b.n := 0;
   data.d := nil; data.n := 0;
   segs := nil; nseg := 0;
@@ -568,7 +581,8 @@ begin
   MapFilters;
   ds := nil;
   if data.n > CmBlockTarget then modelByte := MODEL_CM_BLOCKS else modelByte := MODEL_CM;
-  if fast then Inc(modelByte, MODEL_LZMA - MODEL_CM);
+  if mode = cmFast then Inc(modelByte, MODEL_LZMA - MODEL_CM);
+  if mode >= cmPrepare then modelByte := MODEL_NONE;
   if filters <> nil then modelByte := modelByte or MODEL_FILTERED;
   { ARM64 code and nothing else, with its sections found: the ARM64 model }
   arm := False;
@@ -577,7 +591,7 @@ begin
       if filters[i2].W = FILTER_ARM64 then arm := True;
   if arm then begin ver := CM_V2A64; modelByte := modelByte or MODEL_ARM64; end
   else ver := CM_V2;
-  if fast then
+  if mode = cmFast then
     if arm then ver := CM_LZMA_A64 else ver := CM_LZMA;
   b.Put(modelByte or MODEL_V2);
   b.PutVar(data.n);
@@ -585,9 +599,14 @@ begin
   { the stored bytes }
   for i := 0 to nseg - 1 do
     if segs[i].Kind = SEG_STORE then b.PutBytes(a, segs[i].Pos, segs[i].Len);
-  if data.n > 0 then begin
-    for i := 0 to High(filters) do FilterForward(data.d, filters[i]);
-    if not arm then E8E9Runs(data.d, nodes, True);
+  for i := 0 to High(filters) do FilterForward(data.d, filters[i]);
+  if not arm then E8E9Runs(data.d, nodes, True);
+  if mode >= cmPrepare then begin
+    i := (DATA_ALIGN - (HEADER_SIZE + b.n + 1) mod DATA_ALIGN) mod DATA_ALIGN;
+    b.Put(i);
+    while i > 0 do begin b.Put(0); Dec(i); end;
+    b.PutBytes(data.d, 0, data.n);
+  end else if data.n > 0 then begin
     if data.n > CmBlockTarget then begin
       bsz := CmBlockSize(data.n);
       { whole instructions in every block, for the ARM64 contexts }
@@ -609,15 +628,15 @@ begin
   Result := b.d;
 end;
 
-function CodecEncode(const a: TBytes; out st: TCodecStats; fast: Boolean): TBytes;
+function CodecEncode(const a: TBytes; out st: TCodecStats; mode: TCodecMode): TBytes;
 var md: TBytes;
 begin
-  Result := Encode(a, st, False, fast, md);
+  Result := Encode(a, st, False, mode, md);
 end;
 
-function CodecEncodeChecked(const a: TBytes; out st: TCodecStats; out modelData: TBytes; fast: Boolean): TBytes;
+function CodecEncodeChecked(const a: TBytes; out st: TCodecStats; out modelData: TBytes; mode: TCodecMode): TBytes;
 begin
-  Result := Encode(a, st, True, fast, modelData);
+  Result := Encode(a, st, True, mode, modelData);
 end;
 
 type
@@ -791,6 +810,8 @@ begin
     if ver = CM_V1 then raise ECodec.Create('damaged: an unknown model');
     if arm then ver := CM_LZMA_A64 else ver := CM_LZMA;
     Dec(model, MODEL_LZMA - MODEL_CM);
+  end else if model = MODEL_NONE then begin
+    if ver = CM_V1 then raise ECodec.Create('damaged: an unknown model');
   end else if (model <> MODEL_CM) and (model <> MODEL_CM_BLOCKS) then raise ECodec.Create('damaged: an unknown model');
   dlen := GetVar;
   dsum := 0;
@@ -825,7 +846,17 @@ begin
       if segs[i].CLen > QWord(Length(c) - p) then raise ECodec.Create('damaged: the payload ends early');
       Inc(p, SizeInt(segs[i].CLen));
     end;
-  if model = MODEL_CM then begin
+  if model = MODEL_NONE then begin
+    { read, never taken from modelData: there is nothing slow to spare }
+    k := Get;
+    if k >= DATA_ALIGN then raise ECodec.Create('damaged: the padding');
+    while k > 0 do begin
+      if Get <> 0 then raise ECodec.Create('damaged: the padding');
+      Dec(k);
+    end;
+    if QWord(Length(c) - p) <> dlen then raise ECodec.Create('damaged: the data length');
+    data := Copy(c, p, Length(c) - p);
+  end else if model = MODEL_CM then begin
     if useKnown then begin
       if QWord(Length(known)) <> dlen then raise ECodec.Create('the checked data is not the stream''s length');
       data := Copy(known);

@@ -137,13 +137,13 @@ begin
   Check((back = nil) or not Same(back, a), 'a damaged block does not give the file');
   { LZMA in the model's place (-m1), the same way }
   spare := 3; CmBudget := @spare;
-  pf := CodecEncode(a, st, True);
+  pf := CodecEncode(a, st, cmFast);
   Check(pf[5] = $40 + 4, 'fast: its model byte');
-  Check(Same(CodecEncodeChecked(a, st, md, True), pf), 'fast: the same payload checked');
+  Check(Same(CodecEncodeChecked(a, st, md, cmFast), pf), 'fast: the same payload checked');
   CmBudget := nil;
-  Check(Same(CodecEncode(a, st, True), pf), 'fast: the same payload with no thread');
+  Check(Same(CodecEncode(a, st, cmFast), pf), 'fast: the same payload with no thread');
   d := Copy(a, 0, 300000);
-  pc := CodecEncodeChecked(d, st, md, True);
+  pc := CodecEncodeChecked(d, st, md, cmFast);
   Check(pc[5] = $40 + 3, 'fast, one stream: its model byte');
   Check(Same(CodecDecode(pc, 0, QWord(Length(d))), d), 'fast, one stream: back');
   Check(Same(CodecDecode(pf, 0, QWord(Length(a))), a), 'fast: back byte for byte');
@@ -160,6 +160,27 @@ begin
   end;
   d := Copy(pf, 0, Length(pf) - 100);
   Check(TryDecode(d, Length(a)) = nil, 'fast: a payload cut short refused');
+  { no model at all (libpea's PEA_LEVEL_PREPARE): the data as it is, from a
+    multiple of 16 counted with the .pea's 30 bytes of header }
+  pf := CodecEncodeChecked(a, st, md, cmPrepare);
+  Check(Same(CodecEncode(a, st, cmPrepare), pf), 'prepared: the same payload unchecked');
+  Check(pf[5] = $40, 'prepared: its model byte');
+  Check(Length(pf) > Length(a), 'prepared: nothing coded');
+  Check((Length(pf) - Length(a) + 30) mod 16 = 0, 'prepared: the data aligned');
+  Check(Same(CodecDecode(pf, 0, QWord(Length(a))), a), 'prepared: back byte for byte');
+  Check(Same(CodecDecode(pf, 0, QWord(Length(a)), md), a), 'prepared: back, modelData given');
+  d := Copy(pf); d[5] := 0;
+  Check(TryDecode(d, Length(a)) = nil, 'prepared: an unknown model refused');
+  d := Copy(pf); d[9] := 16;
+  Check(TryDecode(d, Length(a)) = nil, 'prepared: too much padding refused');
+  if pf[9] > 0 then begin
+    d := Copy(pf); d[10] := 1;
+    Check(TryDecode(d, Length(a)) = nil, 'prepared: padding that is not zero refused');
+  end;
+  Check(TryDecode(Copy(pf, 0, Length(pf) - 1), Length(a)) = nil, 'prepared: cut short refused');
+  d := Copy(pf); SetLength(d, Length(d) + 1);
+  Check(TryDecode(d, Length(a)) = nil, 'prepared: a byte too many refused');
+  Check(CodecEncode(a, st, cmPrepareData) = nil, 'prepared data: nothing without streams');
   if ParamCount >= 1 then Save(p3, ParamStr(1));
   Writeln('blocks: ', Length(a), ' -> ', Length(p3), ' B, ', GetTickCount64 - t, ' ms');
   if failures = 0 then Writeln('test_blocks: ok') else begin

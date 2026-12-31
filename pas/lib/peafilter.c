@@ -11,8 +11,11 @@
        00 n bytes                  n raw bytes (n a LEB128 number, >= 1)
        01 size n stream            a file of `size` bytes, as a .pea of n
                                    bytes (peaformat's PeaEncode)
+       02 size n pad 0... stream   the same, prepared: nothing coded; pad (0
+                                   to 15) zero bytes put it at a multiple
+                                   of 16
        FF                          the end
-     02 to FE are left for records of later releases: a decoder that meets
+     03 to FE are left for records of later releases: a decoder that meets
      one stops with PEA_E_VERSION, as it does at a version past its own.
 
    The encoder finds an executable by its header (exe_extent: PE, ELF,
@@ -23,8 +26,10 @@
    the input, is not a file, and the search goes on at the next byte. Bytes
    after a file that no header names (an overlay, an installer's archive)
    stay outside it: they go through as bytes, and the search goes on in
-   them. A file that PEA does not take, that does not come back byte for
-   byte (the job verifies) or that does not get smaller stays raw.
+   them. Preparing (level 0), what follows an executable is also tried as a
+   whole, for the streams in it (after_file). A file that PEA does not take, that does not come back byte for
+   byte (the job verifies) or that does not get smaller
+   (when it is coded) stays raw.
 
    Like the codec, this file calls no library: the host (pealib.pas) gives
    it memory and PEA's codec through peafilter_host. No 64-bit division
@@ -67,11 +72,12 @@ typedef struct {
      file's .pea is of a later format (PEA_E_VERSION); 2, there was no
      memory for it (PEA_E_MEMORY) */
   int cause;
+  int other;           /* preparing: not an executable, but the bytes after one */
 } job_t;
 typedef struct {
   void *(*alloc)(size_t size);
   void (*release)(void *p);
-  void *(*pool_open)(int threads, int encode);  /* encode: 0 decoding, else the level (pea.h's PEA_LEVEL_*) */
+  void *(*pool_open)(int threads, int encode);  /* encode: 0 decoding, else 1 + the level (pea.h's PEA_LEVEL_*) */
   void (*pool_submit)(void *pool, job_t *job);
   void (*pool_wait)(void *pool, job_t *job);
   void (*pool_close)(void *pool);
@@ -88,7 +94,11 @@ enum {
   RAW_RUN = 1 << 18,            /* the longest raw record */
   AHEAD_BYTES = 64 << 20,       /* the files' bytes in the pool at most */
   IOBUF = 1 << 16,              /* the decoder's read buffer */
-  TAG_RAW = 0x00, TAG_FILE = 0x01, TAG_END = 0xFF
+  MAX_PREPARED = 512 << 20,     /* the longest prepared .pea; past it, the file stays raw */
+  AFTER_MAX = 64 << 20,         /* preparing: the bytes looked at after an executable, at most */
+  AFTER_MIN = 256,              /* and at least */
+  PREPARED_ALIGN = 16,          /* where a prepared .pea starts in the stream: peacodec's DATA_ALIGN */
+  TAG_RAW = 0x00, TAG_FILE = 0x01, TAG_PREPARED = 0x02, TAG_END = 0xFF
 };
 static const uint8_t MAGIC[5] = {'P', 'E', 'A', 'F', 1};
 
@@ -394,11 +404,13 @@ typedef struct {
   pea_write_fn write;
   void *ctx;
   int err;
+  size_t at;                   /* bytes written, modulo the word: only its low bits are used */
 } out_t;
 
 static void put(out_t *o, const void *b, size_t n) {
   if (o->err || !n) return;
   if (o->write(o->ctx, b, n) != 0) o->err = PEA_E_WRITE;
+  o->at += n;
 }
 static void put_num(out_t *o, uint64_t v) {
   uint8_t b[10];
@@ -436,7 +448,11 @@ typedef struct {
   int first, np, maxp;
   size_t pbytes;
   void *pool;
-  int threads;
+  int threads, level;
+  /* preparing: buf[after..] follows an executable and may be its archive (an
+     installer's), to be tried as a whole up to the next executable or
+     AFTER_MAX; -1 when there is none */
+  ptrdiff_t after;
 } in_t;
 
 /* more bytes. When the buffer is full, what is before rs (written already)
@@ -447,6 +463,7 @@ static void fill(in_t *s, size_t *x) {
     size_t d = s->rs;
     move_down(s->buf, s->buf + d, s->have - d);
     s->have -= d; *x -= d; s->rs = 0;
+    if (s->after >= 0) s->after -= (ptrdiff_t)d;     /* never before rs */
     for (int k = 0; k < s->np; k++) s->at[(s->first + k) % s->maxp] -= d;
   }
   if (s->have == s->cap) {
@@ -470,13 +487,13 @@ static void raw_upto(in_t *s, out_t *o, size_t to, int all) {
 }
 
 /* the file buf[c..c+len) to the pool, as a copy (the buffer moves) */
-static void submit(in_t *s, size_t c, size_t len) {
+static void submit(in_t *s, size_t c, size_t len, int other) {
   int k = (s->first + s->np) % s->maxp;
   job_t *f = &s->files[k];
   uint8_t *in = H.alloc(len);
   if (!in) { s->err = PEA_E_MEMORY; return; }
   copy(in, s->buf + c, len);
-  f->in = in; f->size = len; f->expected = 0; f->out = 0; f->out_size = 0; f->ok = 0; f->done = 0; f->cause = 0;
+  f->in = in; f->size = len; f->expected = 0; f->out = 0; f->out_size = 0; f->ok = 0; f->done = 0; f->cause = 0; f->other = other;
   /* a file alone gets the threads; more files share them (the codec uses one) */
   f->threads = s->threads / (s->np + 1);
   if (f->threads < 1) f->threads = 1;
@@ -492,7 +509,8 @@ static int failed(const in_t *s, const out_t *o) {
 
 /* a file of size bytes PEA took and made smaller, in a record the decoder
    takes (size <= MAX_FILE, 0 < n < size) */
-static int smaller(const job_t *f, size_t size) {
+static int smaller(const job_t *f, size_t size, int level) {
+  if (level == 0) return f->ok && f->out_size && f->out_size <= MAX_PREPARED && size <= MAX_FILE;
   return f->ok && f->out_size && f->out_size + 12 < size && size <= MAX_FILE;
 }
 
@@ -504,10 +522,15 @@ static void retire(in_t *s, out_t *o) {
   job_t *f = &s->files[k];
   size_t size = f->size;
   H.pool_wait(s->pool, f);
-  if (smaller(f, size) && !failed(s, o)) {
+  if (smaller(f, size, s->level) && !failed(s, o)) {
     raw_upto(s, o, s->at[k], 1);
-    uint8_t t = TAG_FILE;
+    uint8_t t = s->level ? TAG_FILE : TAG_PREPARED;
     put(o, &t, 1); put_num(o, size); put_num(o, f->out_size);
+    if (!s->level) {
+      static const uint8_t zero[PREPARED_ALIGN] = {0};
+      uint8_t pad = (uint8_t)((0 - (o->at + 1)) & (PREPARED_ALIGN - 1));
+      put(o, &pad, 1); put(o, zero, pad);
+    }
     put(o, f->out, f->out_size);
     s->rs = s->at[k] + size;
   }
@@ -517,17 +540,33 @@ static void retire(in_t *s, out_t *o) {
   s->np--; s->pbytes -= f->size;
 }
 
+/* a place in the pool for len bytes more */
+static void make_room(in_t *s, out_t *o, size_t len) {
+  while (s->np && (s->np == s->maxp || s->pbytes + len > AHEAD_BYTES)) retire(s, o);
+}
+
+/* what follows the last executable, up to `to`, goes to the pool: installers
+   keep their files there, deflated. No streams in it: raw as always */
+static void after_file(in_t *s, out_t *o, size_t to) {
+  size_t c = (size_t)s->after;
+  if (s->after < 0) return;
+  s->after = -1;
+  if (to - c < AFTER_MIN) return;
+  make_room(s, o, to - c);
+  submit(s, c, to - c, 1);
+}
+
 int peafilter_encode(pea_read_fn read, void *read_ctx, pea_write_fn write, void *write_ctx, int threads, int level) {
-  if (!read || !write || !H.alloc || level < 1 || level > 2) return PEA_E_ARG;
+  if (!read || !write || !H.alloc || level < 0 || level > 2) return PEA_E_ARG;
   if (threads < 1) threads = 1;
   in_t s = {0};
   s.read = read; s.ctx = read_ctx; s.cap = WINDOW;
-  s.maxp = 8 * threads; s.threads = threads;
-  out_t o = {write, write_ctx, 0};
+  s.maxp = 8 * threads; s.threads = threads; s.level = level; s.after = -1;
+  out_t o = {write, write_ctx, 0, 0};
   s.buf = H.alloc(s.cap);
   s.files = H.alloc(sizeof(job_t) * (size_t)s.maxp);
   s.at = H.alloc(sizeof(size_t) * (size_t)s.maxp);
-  s.pool = H.pool_open(threads, level);
+  s.pool = H.pool_open(threads, 1 + level);
   if (!s.buf || !s.files || !s.at || !s.pool) s.err = PEA_E_MEMORY;
   put(&o, MAGIC, sizeof MAGIC);
   size_t pos = 0;                                 /* where the search goes on */
@@ -535,9 +574,11 @@ int peafilter_encode(pea_read_fn read, void *read_ctx, pea_write_fn write, void 
     size_t c = pos;
     int kind = -1;
     while (c + 4 <= s.have && (kind = signature(s.buf + c)) < 0) c++;
-    if (!s.np) raw_upto(&s, &o, c, 0);
+    if (s.after >= 0 && c - (size_t)s.after >= AFTER_MAX) after_file(&s, &o, (size_t)s.after + AFTER_MAX);
+    if (!s.np) raw_upto(&s, &o, s.after >= 0 ? (size_t)s.after : c, 0);
     if (c + 4 > s.have) {                         /* no file starts in what is here */
       if (s.eof) {
+        after_file(&s, &o, s.have);
         while (s.np) retire(&s, &o);
         raw_upto(&s, &o, s.have, 1);
         break;
@@ -559,9 +600,11 @@ int peafilter_encode(pea_read_fn read, void *read_ctx, pea_write_fn write, void 
     }
     if (s.err) break;
     if (len <= 0) { pos = c + 1; continue; }
-    while (s.np && (s.np == s.maxp || s.pbytes + (size_t)len > AHEAD_BYTES)) retire(&s, &o);
-    submit(&s, c, (size_t)len);
+    after_file(&s, &o, c);
+    make_room(&s, &o, (size_t)len);
+    submit(&s, c, (size_t)len, 0);
     pos = c + (size_t)len;
+    if (!level) s.after = (ptrdiff_t)pos;
   }
   /* on an error, the files still in the pool are waited for and dropped */
   while (s.np) {
@@ -633,6 +676,7 @@ static int rd_num(rd_t *r, uint64_t *v) {
 typedef struct {
   int file;          /* 1: job holds a file in the pool; 0: raw bytes in job.in */
   job_t job;
+  size_t held;       /* what it counts for in the queue's bytes */
 } item_t;
 typedef struct {
   item_t *items;     /* a ring of n from first */
@@ -648,7 +692,7 @@ static void drop(queue_t *q, item_t *it) {
     q->files--;
   }
   H.release((void *)it->job.in);
-  q->bytes -= it->file ? it->job.expected : it->job.size;
+  q->bytes -= it->held;
   q->first = (q->first + 1) % q->max; q->n--;
 }
 
@@ -672,7 +716,7 @@ int peafilter_decode(pea_read_fn read, void *read_ctx, pea_write_fn write, void 
   if (!read || !write || !H.alloc) return PEA_E_ARG;
   if (threads < 1) threads = 1;
   rd_t r = {read, read_ctx, 0, 0, 0, 0};
-  out_t o = {write, write_ctx, 0};
+  out_t o = {write, write_ctx, 0, 0};
   queue_t q = {0};
   q.maxf = 8 * threads; q.max = 2 * q.maxf + 2;
   r.buf = H.alloc(IOBUF);
@@ -709,24 +753,31 @@ int peafilter_decode(pea_read_fn read, void *read_ctx, pea_write_fn write, void 
       uint8_t *b = H.alloc((size_t)n);
       if (!b) { res = PEA_E_MEMORY; break; }
       it->file = 0; it->job.in = b; it->job.size = (size_t)n; it->job.out = 0;
-      q.n++; q.bytes += (size_t)n;
+      q.n++; it->held = (size_t)n; q.bytes += it->held;
       if (rd(&r, b, (size_t)n) != n) break;
-    } else if (t == TAG_FILE) {
-      if (!rd_num(&r, &size) || !rd_num(&r, &n) || !size || size > MAX_FILE || !n || n >= size) break;
+    } else if (t == TAG_FILE || t == TAG_PREPARED) {
+      if (!rd_num(&r, &size) || !rd_num(&r, &n) || !size || size > MAX_FILE || !n) break;
+      if (t == TAG_FILE ? n >= size : n > MAX_PREPARED) break;
+      if (t == TAG_PREPARED) {
+        int pad = rd_byte(&r);
+        if (pad < 0 || pad >= PREPARED_ALIGN) break;
+        while (pad && rd_byte(&r) == 0) pad--;
+        if (pad) break;
+      }
       uint8_t *st = H.alloc((size_t)n);
       if (!st) { res = PEA_E_MEMORY; break; }
       it->file = 0; it->job.in = st; it->job.size = (size_t)n; it->job.expected = (size_t)size;
       it->job.out = 0; it->job.out_size = 0; it->job.ok = 0; it->job.done = 0; it->job.cause = 0;
-      q.n++; q.bytes += (size_t)n;
+      q.n++; it->held = (size_t)n; q.bytes += it->held;
       if (rd(&r, st, (size_t)n) != n) break;
-      q.bytes += (size_t)size - (size_t)n;
+      if (size > n) { q.bytes += (size_t)(size - n); it->held = (size_t)size; }
       it->file = 1; q.files++;
       it->job.threads = threads / q.files; if (it->job.threads < 1) it->job.threads = 1;
       H.pool_submit(q.pool, &it->job);
     } else {
-      /* 02 to FE: a record of a later PEA; anything else (the end of the
+      /* 03 to FE: a record of a later PEA; anything else (the end of the
          input) a data error */
-      if (t >= 0x02 && t < TAG_END) res = PEA_E_VERSION;
+      if (t > TAG_PREPARED && t < TAG_END) res = PEA_E_VERSION;
       break;
     }
   }

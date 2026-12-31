@@ -34,10 +34,10 @@ FPC=/path/to/fpc-i386/fpc CC="gcc -m32" pas/lib/build.sh build/lib32           #
 |---|---|
 | `pea_version()` | `"pea 0.0.1"` |
 | `pea_compress(in, size, &out, &out_size, threads)` | a file -> a `.pea` (the same format as the `pea` command), verified by decoding it back. `PEA_E_NOT_TAKEN` when PEA would only store it (below): the caller stores it its own way |
-| `pea_compress_level(in, size, &out, &out_size, threads, level)` | the same at a level (after 0.5.0): `PEA_LEVEL_FAST` (1, the command's `-m1`: LZMA in the model's place, larger and much sooner, above all to extract) or `PEA_LEVEL_DEFAULT` (2, what `pea_compress` does). Another level: `PEA_E_ARG` |
+| `pea_compress_level(in, size, &out, &out_size, threads, level)` | the same at a level (since 0.6.0): `PEA_LEVEL_PREPARE` (0, nothing coded: the file's data opened and transformed for the caller's own compressor, often larger than the file; never `PEA_E_NOT_TAKEN` for its size), `PEA_LEVEL_FAST` (1, the command's `-m1`: LZMA in the model's place, larger and much sooner, above all to extract) or `PEA_LEVEL_DEFAULT` (2, what `pea_compress` does). Another level: `PEA_E_ARG` |
 | `pea_decompress(in, size, &out, &out_size, max_size, threads)` | a `.pea` -> the original, checked against its size and BLAKE3-128. `max_size` caps the original (0: the library's own cap, 2 GiB) |
 | `pea_filter_encode(read, ctx, write, ctx, threads)` | the filter (below) over a stream given by callbacks |
-| `pea_filter_encode_level(read, ctx, write, ctx, threads, level)` | the filter at a level, as `pea_compress_level` (after 0.5.0) |
+| `pea_filter_encode_level(read, ctx, write, ctx, threads, level)` | the filter at a level, as `pea_compress_level` (since 0.6.0) |
 | `pea_filter_decode(...)` | its stream back |
 | `pea_free(p)` | frees what the library returned (never `free()`) |
 
@@ -136,16 +136,37 @@ records, each a tag byte:
   00 n bytes              n raw bytes (n a LEB128 number, 1 to 256 KiB)
   01 size n stream        a file of `size` bytes as a .pea of n bytes
                           (0 < n < size <= 256 MiB)
+  02 size n pad 0... stream
+                          (since 0.6.0) a prepared one: `size` bytes as a
+                          .pea of n bytes with nothing coded (size <= 256
+                          MiB, 0 < n <= 512 MiB), after a byte pad (0 to
+                          15) and that many zero bytes, which put the .pea
+                          at a multiple of 16 in the stream
   FF                      the end
 ```
 
-Tags 02 to FE are left for records of later releases: a decoder that meets
+Tags 03 to FE are left for records of later releases: a decoder that meets
 one stops with `PEA_E_VERSION`, as it does at a filter version past its
 own or at a `.pea` of a later format. Raw bytes go out in records of
 256 KiB counted from the end of the last file written, so the stream is
 the same however the input was read, and whatever the threads. The raw
 bytes carry no check of their own (the archive's CRC covers them); each
 file's `.pea` carries its size and BLAKE3-128.
+
+### Prepared: the archiver compresses
+
+At `PEA_LEVEL_PREPARE` (`PEA1:x0` in 7-Zip) the filter codes nothing. Each
+executable goes out in a record 02: its UPX and deflate streams unpacked,
+its calls and tables transformed, and the archiver's own compressor takes
+it from there, so that it still sees what similar programs share.
+
+What follows an executable, up to the next one (or 64 MiB), is tried too:
+installers keep their files there, deflated. When PEA finds streams in it
+that it can write again, it is a record 02 of its own, with every other
+byte of it as it was; when not, it is raw bytes as at the other levels. The
+filter cannot tell an overlay from the next file of the archive, so the
+deflate streams of a file that comes right after an executable are opened
+as well. Everything is decoded back and compared before it is written.
 
 ### Threads
 
@@ -183,17 +204,23 @@ BCJ2 (or BCJ) filter in front of PEA1, and PEA1 gets x86 code already
 transformed, with no executable left to find (the archive is still right,
 only PEA1 does nothing).
 
-7-Zip's level picks PEA's (after 0.5.0): `-mx1` to `-mx3` its fast level,
-`-mx4` to `-mx9`, or none, the default. `-mx` sets the whole chain's; to set
-PEA1's alone, name it in the method:
+7-Zip's level picks PEA's (since 0.6.0): 0 prepares only (above), 1 to 3
+is the fast level, 4 to 9, or none, the default. `-mx` sets the whole
+chain's; to set PEA1's alone, name it in the method:
 
 ```sh
-7z a -mx=9 -mf=off -m0=PEA1:x1 -m1=LZMA2 tools.7z tools/   # PEA1 fast, LZMA2 at 9
+7z a -mx=9 -mf=off -m0=PEA1:x0 -m1=LZMA2 tools.7z tools/   # PEA1 prepares, LZMA2 at 9
+7z a -mx=9 -mf=off -m0=PEA1:x1 -m1=LZMA2 tools.7z tools/   # PEA1 fast
 ```
+
+**For a set of programs `PEA1:x0` is the one to use**: the smallest
+archives on Windows and ARM64 programs, and the quickest of the three to
+extract. PEA1 has to be followed by a compressor there.
 
 PEA1 also takes its threads there (`PEA1:mt2`); any other option of a method
 (`d64m`, say) is accepted and means nothing to it. Extracting takes no level. A plugin of PEA 0.4.1 or earlier does not read an
-archive written at the fast level.
+archive written at the fast level, nor one of 0.5.0 a prepared one
+("Unsupported Method").
 
 Measured on 24/12/2026 with PEA 0.4.0 and 7-Zip 25.01 on Linux (`-mx=9
 -mmt=8`, solid; the machine busy, so the times are rough), on copies of the
@@ -241,9 +268,9 @@ for an experimental method; the family shares that slot by decades (PJA
 PLZO `7x`, PZA `8x`, PEA `9x`), so that every plugin can sit in the same
 `Codecs` folder. The name carries the format: `PEA1` is the filter's
 version 1 holding `.pea` format 1. While PEA's formats are not frozen, a
-format that changes after a release published `PEA1` takes the next name
-and ID (`PEA2`, `03 7F 91`), and the plugin keeps reading the earlier
-ones. PEA will move to an ID of its own with 1.0.0 and stay able to read
+change that an earlier plugin could take for something else takes the next
+name and ID (`PEA2`, `03 7F 91`), and the plugin keeps reading the earlier
+ones; a new kind of record, which an earlier plugin refuses, does not. PEA will move to an ID of its own with 1.0.0 and stay able to read
 these.
 
 On Windows the library takes its memory from the process heap
