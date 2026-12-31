@@ -12,7 +12,7 @@ it byte for byte on extraction.
 | Latest release | [![Release][relBadge]][relLink] |
 
 ```sh
-pea a app.exe            # -> app.exe.pea, about 80% smaller (Linux programs)
+pea a app.exe            # -> app.exe.pea, about 84% smaller (Linux programs)
 pea x app.exe.pea        # -> app.exe, the same file byte for byte
 pea a -m1 app.exe        # a larger .pea, made about 12 times faster and extracted far faster
 pea exe app              # -> app.pex, a smaller program that still runs (Linux x86-64)
@@ -45,6 +45,8 @@ comes back byte for byte, and nothing is written unless it verified.
 | [PDA](https://github.com/YadeWira/PDA) | documents (PDF, Office, OpenDocument, EPUB, CHM, ...) | (new) |
 | [PZA](https://github.com/YadeWira/PZA) | deflate streams: zip, gzip, zlib | packZIP |
 | **PEA** | executables (PE, ELF, Mach-O), UPX-packed or not | (new) |
+| [PTA](https://github.com/YadeWira/PTA) | GPU block-compressed textures (BC1 to BC7) | (new) |
+| [PM4A](https://github.com/YadeWira/PM4A) | M4A/MP4 audio (ALAC; AAC planned) | (new) |
 
 | Cousin | What it does | Why a cousin |
 |---|---|---|
@@ -54,7 +56,8 @@ comes back byte for byte, and nothing is written unless it verified.
 
 - **Executables and libraries**: Windows PE (`.exe`, `.dll`, `.sys`, ...),
   ELF (Linux, BSD), Mach-O. The model follows x86, x86-64 and (since 0.3.0)
-  ARM64 instructions, and turns the targets of calls absolute.
+  ARM64 instructions, and turns the targets of calls and jumps (and, in
+  64-bit code, the addresses of data) absolute.
 - **UPX-packed files, NRV2B/2D/2E**, as UPX builds from source pack them
   (Linux distributions, GoReleaser and other CI): unpacked, modeled, and
   packed again byte for byte on extraction.
@@ -89,21 +92,21 @@ The command's manual is [doc/CLI.md](doc/CLI.md).
 
 Each set's files compressed one at a time, every output extracted and
 compared; the whole output against the input. One thread per file
-(details on the [benchmarks][wComp] page). PEA 0.4.0,
-December 2026; `-m1` is 0.5.0's, whose default mode writes the same
-files as 0.4.0.
+(details on the [benchmarks][wComp] page). PEA 0.7.0,
+December 2026 (`-m1` on the UPX set: 0.5.0).
 
 | set | files | size | zstd -19 | xz -9e | xz -9e, x86 filter | 7-Zip -mx9 | zpaq -m5 | PEA `-m1` | PEA |
 |---|---|---|---|---|---|---|---|---|---|
-| Linux programs and libraries (ELF) | 40 | 59.2 MB | 26.74% | 24.56% | 23.14% | 22.44% | 21.15% | 22.87% | **18.61%** |
-| Linux ARM64 programs and libraries | 40 | 22.5 MB | 26.09% | 22.46% | 20.83% (ARM64 filter) | 21.16% | 20.21% | 20.08% | **17.26%** |
-| Windows programs, code (PE) | 76 | 97.5 MB | 56.38% | 55.07% | 54.38% | 55.03% | 51.84% | 48.59% | **43.96%** |
-| Windows programs, all (installers too) | 96 | 305.1 MB | 84.05% | 83.60% | 83.37% | 83.59% | 81.86% | 76.86% | **72.48%** |
-| UPX-packed programs from outside | 66 | 230.9 MB | 99.04% | 99.09% | 99.09% | 99.09% | 98.76% | 93.44% | **84.37%** |
+| Linux programs and libraries (ELF) | 40 | 59.2 MB | 26.74% | 24.56% | 23.14% | 22.44% | 21.15% | 21.92% | **16.13%** |
+| Linux ARM64 programs and libraries | 40 | 22.5 MB | 26.09% | 22.46% | 20.83% (ARM64 filter) | 21.16% | 20.21% | 20.08% | **15.97%** |
+| Windows programs, code (PE) | 76 | 97.5 MB | 56.38% | 55.07% | 54.38% | 55.03% | 51.84% | 48.49% | **41.81%** |
+| Windows programs, all (installers too) | 96 | 305.1 MB | 84.05% | 83.60% | 83.37% | 83.59% | 81.86% | 76.80% | **70.79%** |
+| UPX-packed programs from outside | 66 | 230.9 MB | 99.04% | 99.09% | 99.09% | 99.09% | 98.76% | 93.44% | **76.75%** |
 
 Speed on the Linux set: seconds of processor time for the 40 files, one
 thread a file (Xeon E5-2697A v4 without turbo, on a busy machine, the
-three measured together; PEA's compressing includes verifying):
+three measured together with PEA 0.5.0; 0.7.0's model takes about the
+same; PEA's compressing includes verifying):
 
 | | xz -9e | PEA `-m1` | PEA |
 |---|---|---|---|
@@ -114,12 +117,12 @@ three measured together; PEA's compressing includes verifying):
 on every set here. A file with UPX or deflate streams in it gains less
 speed, above all when extracting: the streams are rebuilt either way.
 
-On Linux programs PEA is the smallest, 20% below xz with its x86 filter
-and 12% below zpaq -m5; on Windows code it is 19% below xz with its x86
-filter and 15% below zpaq -m5; on Linux ARM64 programs it is 17% below xz
-with its ARM64 filter and 15% below zpaq -m5; on UPX-packed programs it is the only one
+On Linux programs PEA is the smallest, 30% below xz with its x86 filter
+and 24% below zpaq -m5; on Windows code it is 23% below xz with its x86
+filter and 19% below zpaq -m5; on Linux ARM64 programs it is 23% below xz
+with its ARM64 filter and 21% below zpaq -m5; on UPX-packed programs it is the only one
 that saves anything to speak of, because it undoes UPX first. With the
-installers in, it is 11% below zpaq -m5: since 0.4.0 it undoes their
+installers in, it is 14% below zpaq -m5: since 0.4.0 it undoes their
 deflate too (those take longer, for there is more to model). A large file is coded in blocks on several threads, which costs
 a little against one block. The default mode is also slow, both
 ways (it decompresses everything again to verify): about 0.1-0.4 MB/s a
@@ -140,7 +143,7 @@ program run and its output compared with the original's. Start-up: one
 
 The `.pex` gives up some size for start-up speed: its decoder is made to
 run fast, and it is the same for every program. Where size matters, the
-`.pea` is the form to use (18.61% on this set).
+`.pea` is the form to use (16.13% on this set).
 
 ## Safe by design
 
@@ -173,13 +176,14 @@ its own BCJ2), every file extracted and compared:
 
 | set | 7-Zip + PEA | 7-Zip |
 |---|---|---|
-| 70 Windows programs, 35.7 MB | **25.35%** | 28.55% |
+| 70 Windows programs, 35.7 MB | **25.29%** | 28.55% |
 | 96 Windows files with installers, 305.1 MB | **73.73%** | 77.71% |
 | 66 UPX-packed programs, 230.9 MB | **71.76%** | 96.02% |
 | 38 Linux ARM64 programs, 13.1 MB | **17.73%** | 18.46% |
-| 36 Linux x86-64 programs, 33.2 MB | 17.68% | **17.64%** |
+| 36 Linux x86-64 programs, 33.2 MB | **17.34%** | 17.64% |
 
-Since 0.6.0. PEA opens each executable (UPX, deflate, calls, tables) and
+Since 0.6.0; measured with 0.7.0, the installers and the UPX-packed ones
+with 0.6.0. PEA opens each executable (UPX, deflate, calls, tables) and
 leaves the coding to LZMA2, which still finds what similar programs share.
 It costs time where there are streams to make again: the installers took 5
 times 7-Zip's processor time to pack and 8 times to extract, the UPX-packed

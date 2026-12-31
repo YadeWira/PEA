@@ -226,8 +226,8 @@ chain's; to set PEA1's alone, name it in the method:
 ```
 
 **For a set of programs `PEA1:x0` is the one to use**: the smallest
-archives on Windows programs, about 7-Zip's own size on Linux ones, and
-the quickest of the three to extract (the table below). PEA1 has to be followed by a compressor there.
+archives of the three on x86 programs, smaller than 7-Zip's own on every
+set below, and the quickest of the three to extract (the table below). PEA1 has to be followed by a compressor there.
 7-Zip keeps LZMA2's dictionary to the size of the files it was given
 (`-m1=LZMA2:d=256m` does not change that), and the installers' contents
 are larger once opened: of a few installers alike it misses some of what
@@ -241,16 +241,16 @@ not read what 0.7.0 writes for x86 programs at any level, nor for any
 executable at the default one ("Data Error"); 0.7.0 reads the archives of
 all of them.
 
-Measured on 30 and 31/12/2026 with PEA 0.6.0 and 7-Zip 25.01 on Linux
+Measured on 31/12/2026 with PEA 0.7.0 (the last two sets: 0.6.0) and 7-Zip 25.01 on Linux
 (`-mx=9 -mmt4`, solid, LZMA2 after PEA1), every archive extracted and
 compared. The first three sets are the executables under 4 MiB of PEA's
 benchmark sets, the last two those sets whole:
 
 | set | 7-Zip alone (its BCJ2) | `PEA1:x0` | `PEA1:x1` | `PEA1` |
 |---|---|---|---|---|
-| 36 Linux x86-64 programs, 33,183,464 bytes | **5,855,075** | 5,867,395 | 9,309,876 | 7,688,708 |
-| 38 Linux ARM64 programs, 13,067,928 bytes | 2,412,806 | 2,316,721 | 2,615,550 | **2,270,959** |
-| 70 Windows programs, 35,732,033 bytes | 10,201,344 | **9,059,515** | 11,515,325 | 10,553,295 |
+| 36 Linux x86-64 programs, 33,183,464 bytes | 5,855,075 | **5,755,241** | 8,955,490 | 6,778,132 |
+| 38 Linux ARM64 programs, 13,067,928 bytes | 2,412,806 | 2,316,721 | 2,615,550 | **2,114,760** |
+| 70 Windows programs, 35,732,033 bytes | 10,201,344 | **9,035,957** | 11,456,840 | 10,119,057 |
 | 96 Windows files with installers, 305,123,456 bytes | 237,114,127 | **224,981,097** | | |
 | 66 UPX-packed programs, 230,859,371 bytes | 221,660,990 | **165,657,592** | | |
 
@@ -259,9 +259,9 @@ and not all measured at once: rough):
 
 | set | 7-Zip alone | `PEA1:x0` | `PEA1:x1` | `PEA1` |
 |---|---|---|---|---|
-| Linux x86-64 | 20 / 0.6 | 24 / 1.0 | 28 / 2.1 | 259 / 162 |
-| Linux ARM64 | 7 / 0.2 | 6 / 0.3 | 10 / 0.6 | 98 / 60 |
-| Windows | 16 / 0.7 | 60 / 1.6 | 48 / 1.8 | 176 / 96 |
+| Linux x86-64 | 26 / 0.6 | 32 / 1.3 | 37 / 2.5 | 376 / 189 |
+| Linux ARM64 | 9 / 0.2 | 8 / 0.4 | 11 / 0.8 | 127 / 59 |
+| Windows | 18 / 0.7 | 71 / 2.2 | 60 / 2.1 | 269 / 112 |
 | Windows with installers | 86 / 5 | 443 / 39 | | |
 | UPX-packed | 62 / 3 | 1870 / 707 | | |
 
