@@ -21,7 +21,7 @@ type
   TCpuPath = (cpPlain);
 
 const
-  PEA_VERSION = '0.4.1';
+  PEA_VERSION = '0.5.0';
   CPU_PATH_NAMES: array[TCpuPath] of string = ('plain');
   ISSUES_URL = 'https://github.com/YadeWira/PEA/issues';
 

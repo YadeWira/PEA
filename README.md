@@ -14,6 +14,7 @@ it byte for byte on extraction.
 ```sh
 pea a app.exe            # -> app.exe.pea, about 80% smaller (Linux programs)
 pea x app.exe.pea        # -> app.exe, the same file byte for byte
+pea a -m1 app.exe        # a larger .pea, made about 12 times faster and extracted far faster
 pea exe app              # -> app.pex, a smaller program that still runs (Linux x86-64)
 pea x app.pex            # -> app, the original byte for byte
 ```
@@ -89,22 +90,29 @@ The command's manual is [doc/CLI.md](doc/CLI.md).
 Each set's files compressed one at a time, every output extracted and
 compared; the whole output against the input. One thread per file
 (details on the [benchmarks][wComp] page). PEA 0.4.0,
-December 2026 (the speeds measured with 0.2.0).
+December 2026; `-m1` is 0.5.0's, whose default mode writes the same
+files as 0.4.0.
 
-| set | files | size | zstd -19 | xz -9e | xz -9e, x86 filter | 7-Zip -mx9 | zpaq -m5 | PEA |
-|---|---|---|---|---|---|---|---|---|
-| Linux programs and libraries (ELF) | 40 | 59.2 MB | 26.74% | 24.56% | 23.14% | 22.44% | 21.15% | **18.61%** |
-| Linux ARM64 programs and libraries | 40 | 22.5 MB | 26.09% | 22.46% | 20.83% (ARM64 filter) | 21.16% | 20.21% | **17.26%** |
-| Windows programs, code (PE) | 76 | 97.5 MB | 56.38% | 55.07% | 54.38% | 55.03% | 51.84% | **43.96%** |
-| Windows programs, all (installers too) | 96 | 305.1 MB | 84.05% | 83.60% | 83.37% | 83.59% | 81.86% | **72.48%** |
-| UPX-packed programs from outside | 66 | 230.9 MB | 99.04% | 99.09% | 99.09% | 99.09% | 98.76% | **84.37%** |
+| set | files | size | zstd -19 | xz -9e | xz -9e, x86 filter | 7-Zip -mx9 | zpaq -m5 | PEA `-m1` | PEA |
+|---|---|---|---|---|---|---|---|---|---|
+| Linux programs and libraries (ELF) | 40 | 59.2 MB | 26.74% | 24.56% | 23.14% | 22.44% | 21.15% | 22.87% | **18.61%** |
+| Linux ARM64 programs and libraries | 40 | 22.5 MB | 26.09% | 22.46% | 20.83% (ARM64 filter) | 21.16% | 20.21% | 20.08% | **17.26%** |
+| Windows programs, code (PE) | 76 | 97.5 MB | 56.38% | 55.07% | 54.38% | 55.03% | 51.84% | 48.59% | **43.96%** |
+| Windows programs, all (installers too) | 96 | 305.1 MB | 84.05% | 83.60% | 83.37% | 83.59% | 81.86% | 76.86% | **72.48%** |
+| UPX-packed programs from outside | 66 | 230.9 MB | 99.04% | 99.09% | 99.09% | 99.09% | 98.76% | 93.44% | **84.37%** |
 
-Speed on the Linux set (one Xeon E5-2697A v4 thread):
+Speed on the Linux set: seconds of processor time for the 40 files, one
+thread a file (Xeon E5-2697A v4 without turbo, on a busy machine, the
+three measured together; PEA's compressing includes verifying):
 
-| | zstd -19 | xz -9e | 7-Zip -mx9 | zpaq -m5 | PEA |
-|---|---|---|---|---|---|
-| compress | 26 s | 29 s | **20 s** | 208 s | 304 s |
-| decompress | **0.4 s** | 1.1 s | 1.3 s | 209 s | 154 s |
+| | xz -9e | PEA `-m1` | PEA |
+|---|---|---|---|
+| compress | **33 s** | 36 s | 447 s |
+| decompress | **0.8 s** | 2.7 s | 208 s |
+
+`-m1` puts LZMA in the model's place and keeps the rest: smaller than xz
+on every set here. A file with UPX or deflate streams in it gains less
+speed, above all when extracting: the streams are rebuilt either way.
 
 On Linux programs PEA is the smallest, 20% below xz with its x86 filter
 and 12% below zpaq -m5; on Windows code it is 19% below xz with its x86
@@ -113,9 +121,9 @@ with its ARM64 filter and 15% below zpaq -m5; on UPX-packed programs it is the o
 that saves anything to speak of, because it undoes UPX first. With the
 installers in, it is 11% below zpaq -m5: since 0.4.0 it undoes their
 deflate too (those take longer, for there is more to model). A large file is coded in blocks on several threads, which costs
-a little against one block. It is also the slowest to compress (it
-decompresses everything again to verify) and, after zpaq, to decompress:
-about 0.1-0.4 MB/s a thread.
+a little against one block. The default mode is also slow, both
+ways (it decompresses everything again to verify): about 0.1-0.4 MB/s a
+thread. `-m1` is for when that matters more than the size.
 
 ### The runnable mode against UPX
 

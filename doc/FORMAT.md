@@ -59,7 +59,7 @@ per segment:
     varint  gap: from the end of the region before (the first: from the
             file's start)
     varint  length, even, > 0
-byte    model: 1 = one stream, 2 = in blocks; 3 and 4 (after 0.4.1) =
+byte    model: 1 = one stream, 2 = in blocks; 3 and 4 (since 0.5.0) =
         the same two with LZMA in the model's place; + 64 when the model is its
         version 2; + 32 (only with the 64) when it is version 2's
         ARM64 variant; + 128 when the data is filtered
@@ -83,7 +83,7 @@ the writer uses it, and no E8/E9, for a file whose headers say it holds
 ARM64 code only and whose code sections it found. With the blocks of model
 2, its block size is a multiple of 4.
 
-**Models 3 and 4** (after 0.4.1; `pea a -m1`) are models 1 and 2 with
+**Models 3 and 4** (since 0.5.0; `pea a -m1`) are models 1 and 2 with
 each stream coded by LZMA instead of the model. The 64 is always there;
 the 32 means what it does with the model (ARM64 code, no E8/E9), and the
 filters and E8/E9 are the same. A stream is raw LZMA1, as the LZMA SDK's
