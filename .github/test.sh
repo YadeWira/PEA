@@ -73,6 +73,11 @@ for n in setup.bin vise.bin; do
   "$OUT/pea" x -q -f --no-sync "tests/compat/$n.0.4.0.pea" -o "$D/x/old-$n"
   cmp -s "tests/samples/$n" "$D/x/old-$n" || { echo "FAIL: $n.0.4.0.pea does not open as it did"; exit 1; }
 done
+for f in tests/samples/setup.bin tests/samples/code.bin tests/arch/a64.elf; do
+  n=$(basename "$f")
+  "$OUT/pea" x -q -f --no-sync "tests/compat/$n.m1.0.5.0.pea" -o "$D/x/old-$n.m1"
+  cmp -s "$f" "$D/x/old-$n.m1" || { echo "FAIL: $n.m1.0.5.0.pea does not open as it did"; exit 1; }
+done
 echo "earlier releases' files open"
 # the output is never the input itself, -f or not, by its name or a link
 I="$D/own"; rm -rf "$I"; mkdir -p "$I"
