@@ -86,6 +86,10 @@ function CodecEncodeChecked(const a: TBytes; out st: TCodecStats; out modelData:
 function CodecDecode(const c: TBytes; first: SizeInt; cap: QWord): TBytes;
 function CodecDecode(const c: TBytes; first: SizeInt; cap: QWord; const modelData: TBytes): TBytes;
 
+{ The payload is a prepared one (its data not coded); False when it is
+  damaged before that is known. }
+function CodecIsPrepared(const c: TBytes; first: SizeInt): Boolean;
+
 implementation
 
 const
@@ -108,6 +112,13 @@ const
     file's together at most DEFL_TOTAL bytes }
   DEFL_EXPAND = 64;
   DEFL_TOTAL = QWord(512) shl 20;
+  { a prepared payload is held whole, by the library and by who takes it:
+    its streams' contents are at most PREP_TIMES the file and PREP_MORE
+    more, and with the file itself at most PREP_TOTAL. The streams past
+    that stay packed }
+  PREP_TIMES = 8;
+  PREP_MORE = QWord(4) shl 20;
+  PREP_TOTAL = QWord(240) shl 20;
   { the streams analyzed one after another by one context (peadefl's hints
     go from each to the next): a batch ends at this many streams or bytes
     held. Which streams make a batch does not depend on the threads }
@@ -440,7 +451,7 @@ var
 
   { the deflate streams outside UPX's that a recipe writes again, into ds }
   procedure FindDs;
-  var i, k, p, cnt, lim, nb: SizeInt; held, total: QWord;
+  var i, k, p, cnt, lim, nb: SizeInt; held, total, most: QWord;
   begin
     ds := nil; nds := 0; nextDs := 0;
     dr := TDeflRun.Create;
@@ -464,9 +475,15 @@ var
       SetLength(dr.skip, cnt);
       { the bound on what is held, before anything is }
       total := 0;
+      most := DEFL_TOTAL;
+      if mode >= cmPrepare then begin
+        most := PREP_TIMES * QWord(Length(a)) + PREP_MORE;
+        if QWord(Length(a)) >= PREP_TOTAL then most := 0
+        else if most > PREP_TOTAL - QWord(Length(a)) then most := PREP_TOTAL - QWord(Length(a));
+      end;
       for i := 0 to cnt - 1 do
         if (dr.found[i].Plain > QWord(DEFL_EXPAND) * QWord(dr.found[i].Len)) or
-           (total + dr.found[i].Plain > DEFL_TOTAL) then dr.skip[i] := True
+           (total + dr.found[i].Plain > most) then dr.skip[i] := True
         else Inc(total, dr.found[i].Plain);
       nb := 0; held := 0; k := 0;
       for i := 0 to cnt - 1 do begin
@@ -814,10 +831,15 @@ begin
     if ver = CM_V1 then raise ECodec.Create('damaged: an unknown model');
   end else if (model <> MODEL_CM) and (model <> MODEL_CM_BLOCKS) then raise ECodec.Create('damaged: an unknown model');
   dlen := GetVar;
+  { the bound first: the lengths' sum may pass a QWord }
+  if dlen > cap * 64 + 1024 * 1024 then raise ECodec.Create('damaged: the data length');
   dsum := 0;
   for i := 0 to nseg - 1 do
-    if segs[i].Kind <> SEG_STORE then Inc(dsum, segs[i].ULen);
-  if (dlen <> dsum) or (dlen > cap * 64 + 1024 * 1024) then raise ECodec.Create('damaged: the data length');
+    if segs[i].Kind <> SEG_STORE then begin
+      if segs[i].ULen > dlen - dsum then raise ECodec.Create('damaged: the data length');
+      Inc(dsum, segs[i].ULen);
+    end;
+  if dlen <> dsum then raise ECodec.Create('damaged: the data length');
   filters := nil;
   if filtered then begin
     { in order, none past the data, none over another }
@@ -908,7 +930,7 @@ begin
     for i := 0 to nseg - 1 do begin
       if segs[i].Kind = SEG_SWAP then Continue;
       if segs[i].Kind = SEG_STORE then begin
-        Move(c[sp], Result[o], segs[i].CLen);
+        if segs[i].CLen > 0 then Move(c[sp], Result[o], segs[i].CLen);
         Inc(sp, SizeInt(segs[i].CLen));
         Inc(o, segs[i].CLen);
         Continue;
@@ -932,6 +954,58 @@ begin
   finally
     rp.Free;
   end;
+end;
+
+function CodecIsPrepared(const c: TBytes; first: SizeInt): Boolean;
+var p, i, n, len: QWord; kind, k: Integer; ok: Boolean;
+
+  function Get: Byte;
+  begin
+    Result := 0;
+    if p >= QWord(Length(c)) then begin ok := False; Exit; end;
+    Result := c[SizeInt(p)];
+    Inc(p);
+  end;
+
+  function GetVar: QWord;
+  var sh: Integer; b: Byte;
+  begin
+    Result := 0; sh := 0;
+    repeat
+      b := Get;
+      if sh > 56 then ok := False;
+      if not ok then Exit(0);
+      Result := Result or (QWord(b and $7F) shl sh);
+      Inc(sh, 7);
+    until (b and $80) = 0;
+  end;
+
+begin
+  Result := False;
+  ok := True;
+  p := QWord(first);
+  n := GetVar;
+  i := 0;
+  while ok and (i < n) do begin
+    kind := Get;
+    case kind of
+      SEG_RAW, SEG_STORE: GetVar;
+      SEG_UPX: begin for k := 1 to 4 do Get; GetVar; GetVar; end;
+      SEG_DEFLATE:
+        begin
+          Get; GetVar; GetVar;
+          len := GetVar;
+          if len > QWord(Length(c)) - p then Exit;
+          p := p + len;
+        end;
+      SEG_SWAP: begin GetVar; GetVar; end;
+    else
+      Exit;
+    end;
+    Inc(i);
+  end;
+  k := Get;
+  Result := ok and (k and not (MODEL_FILTERED or MODEL_V2 or MODEL_ARM64) = MODEL_NONE);
 end;
 
 function CodecDecode(const c: TBytes; first: SizeInt; cap: QWord): TBytes;

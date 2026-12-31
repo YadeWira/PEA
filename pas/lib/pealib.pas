@@ -244,10 +244,13 @@ var b, c: TBytes; r: LongInt; declared: QWord;
 begin
   j.output := nil; j.outSize := 0; j.ok := 0; j.cause := 0;
   try
+    { its bytes held once: peafilter.c takes nil for given back }
+    c := InBytes(j.input, j.size);
+    HostRelease(j.input);
+    j.input := nil;
     if packing <> 0 then begin
-      if not EncodeVerified(InBytes(j.input, j.size), b, packing - 1, j.other <> 0) then Exit;
+      if not EncodeVerified(c, b, packing - 1, j.other <> 0) then Exit;
     end else begin
-      c := InBytes(j.input, j.size);
       r := DecodeChecked(c, j.expected, b, declared);
       c := nil;
       if r = PEA_E_VERSION then begin j.cause := 1; Exit; end;

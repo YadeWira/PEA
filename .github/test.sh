@@ -78,6 +78,9 @@ for f in tests/samples/setup.bin tests/samples/code.bin tests/arch/a64.elf; do
   "$OUT/pea" x -q -f --no-sync "tests/compat/$n.m1.0.5.0.pea" -o "$D/x/old-$n.m1"
   cmp -s "$f" "$D/x/old-$n.m1" || { echo "FAIL: $n.m1.0.5.0.pea does not open as it did"; exit 1; }
 done
+"$OUT/pea" x -q -f --no-sync tests/compat/setup.bin.m0.0.6.0.pea -o "$D/x/old-setup.m0"
+cmp -s tests/samples/setup.bin "$D/x/old-setup.m0" || { echo "FAIL: the prepared 0.6.0 file does not open as it did"; exit 1; }
+"$OUT/pea" info tests/compat/setup.bin.m0.0.6.0.pea | grep -q 'prepared:' || { echo "FAIL: info does not tell a prepared file"; exit 1; }
 echo "earlier releases' files open"
 # the output is never the input itself, -f or not, by its name or a link
 I="$D/own"; rm -rf "$I"; mkdir -p "$I"

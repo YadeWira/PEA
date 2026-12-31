@@ -94,7 +94,7 @@ enum {
   RAW_RUN = 1 << 18,            /* the longest raw record */
   AHEAD_BYTES = 64 << 20,       /* the files' bytes in the pool at most */
   IOBUF = 1 << 16,              /* the decoder's read buffer */
-  MAX_PREPARED = 512 << 20,     /* the longest prepared .pea; past it, the file stays raw */
+  MAX_PREPARED = 256 << 20,     /* the longest prepared .pea; past it, the file stays raw */
   AFTER_MAX = 64 << 20,         /* preparing: the bytes looked at after an executable, at most */
   AFTER_MIN = 256,              /* and at least */
   PREPARED_ALIGN = 16,          /* where a prepared .pea starts in the stream: peacodec's DATA_ALIGN */
@@ -535,13 +535,27 @@ static void retire(in_t *s, out_t *o) {
     s->rs = s->at[k] + size;
   }
   if (f->out) H.release(f->out);
-  H.release((void *)f->in);
+  if (f->in) H.release((void *)f->in);
   s->first = (s->first + 1) % s->maxp;
   s->np--; s->pbytes -= f->size;
 }
 
 /* a place in the pool for len bytes more */
 static void make_room(in_t *s, out_t *o, size_t len) {
+  /* what is done already waits here for the oldest: a prepared .pea may be
+     several times its file, so those count by their own size. When they are
+     written does not change what is */
+  while (s->np && !s->level) {
+    size_t held = 0;
+    for (int k = 0; k < s->np; k++) {
+      job_t *f = &s->files[(s->first + k) % s->maxp];
+      if (!f->done) continue;
+      H.pool_wait(s->pool, f);                    /* returns at once; its out is ours now */
+      held += f->out_size;
+    }
+    if (held <= AHEAD_BYTES) break;
+    retire(s, o);
+  }
   while (s->np && (s->np == s->maxp || s->pbytes + len > AHEAD_BYTES)) retire(s, o);
 }
 
@@ -578,7 +592,9 @@ int peafilter_encode(pea_read_fn read, void *read_ctx, pea_write_fn write, void 
     if (!s.np) raw_upto(&s, &o, s.after >= 0 ? (size_t)s.after : c, 0);
     if (c + 4 > s.have) {                         /* no file starts in what is here */
       if (s.eof) {
-        after_file(&s, &o, s.have);
+        size_t end = s.have;                      /* c stopped 3 bytes before */
+        if (s.after >= 0 && end - (size_t)s.after > AFTER_MAX) end = (size_t)s.after + AFTER_MAX;
+        after_file(&s, &o, end);
         while (s.np) retire(&s, &o);
         raw_upto(&s, &o, s.have, 1);
         break;
@@ -611,7 +627,7 @@ int peafilter_encode(pea_read_fn read, void *read_ctx, pea_write_fn write, void 
     job_t *f = &s.files[s.first];
     H.pool_wait(s.pool, f);
     if (f->out) H.release(f->out);
-    H.release((void *)f->in);
+    if (f->in) H.release((void *)f->in);
     s.first = (s.first + 1) % s.maxp; s.np--;
   }
   if (!failed(&s, &o)) { uint8_t t = TAG_END; put(&o, &t, 1); }
@@ -691,7 +707,7 @@ static void drop(queue_t *q, item_t *it) {
     if (it->job.out) H.release(it->job.out);
     q->files--;
   }
-  H.release((void *)it->job.in);
+  if (it->job.in) H.release((void *)it->job.in);
   q->bytes -= it->held;
   q->first = (q->first + 1) % q->max; q->n--;
 }

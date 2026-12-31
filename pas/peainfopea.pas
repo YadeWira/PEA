@@ -21,7 +21,7 @@ procedure DescribePea(const d: TBytes; n: TInfoNode);
 
 implementation
 
-uses peaformat, peapack;
+uses peacodec, peaformat, peapack;
 
 function ProbePea(const d: TBytes): Boolean;
 begin
@@ -56,7 +56,10 @@ begin
   st := n.Obj('stream');
   if h.stored then st.Str('kind', 'none: the original stored as is')
   else begin
-    st.Str('kind', 'coded: the file through PEA''s model or LZMA (-m1), its UPX and deflate streams unpacked');
+    if CodecIsPrepared(d, PEA_HEADER) then
+      st.Str('kind', 'prepared: the file''s data opened and transformed for another compressor, not coded')
+    else
+      st.Str('kind', 'coded: the file through PEA''s model or LZMA (-m1), its UPX and deflate streams unpacked');
     st.Num('coded_bytes', h.payloadSize);
     if h.origSize > 0 then st.Fixed('ratio_percent', 100 * Length(d) / h.origSize);
   end;

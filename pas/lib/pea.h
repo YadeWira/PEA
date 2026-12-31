@@ -29,8 +29,10 @@
 
    PEA's formats are not frozen before 0.9.0: what a published release
    wrote is read by every later one; a .pea or a filter stream a later
-   release wrote may not open in an earlier one, which says so with
-   PEA_E_VERSION. */
+   release wrote may not open in an earlier one. It says so with
+   PEA_E_VERSION when the .pea's format number or a record of the stream is
+   past its own, and with PEA_E_DATA when only the way the data is coded is
+   new (PEA_LEVEL_FAST's for 0.4.1, a .pea of PEA_LEVEL_PREPARE for 0.5.0). */
 #ifndef PEA_H
 #define PEA_H
 

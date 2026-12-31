@@ -48,6 +48,14 @@ begin
   end;
 end;
 
+function Bytes(const v: array of Byte): TBytes;
+var i: Integer;
+begin
+  Result := nil;
+  SetLength(Result, Length(v));
+  for i := 0 to High(v) do Result[i] := v[i];
+end;
+
 procedure Save(const p: TBytes; const path: string);
 var f: TFileStream;
 begin
@@ -180,6 +188,17 @@ begin
   Check(TryDecode(Copy(pf, 0, Length(pf) - 1), Length(a)) = nil, 'prepared: cut short refused');
   d := Copy(pf); SetLength(d, Length(d) + 1);
   Check(TryDecode(d, Length(a)) = nil, 'prepared: a byte too many refused');
+  Check(CodecIsPrepared(pf, 0) and not CodecIsPrepared(p3, 0) and not CodecIsPrepared(Copy(pf, 0, 4), 0),
+        'prepared: told from the others');
+  { an empty segment of kept bytes at the end: valid, one byte back }
+  d := Bytes([2, 2, 1, 2, 0, $40, 0, $FF, 0]);
+  Check(Same(CodecDecode(d, 0, 1), Bytes([$FF])), 'an empty kind 2 segment');
+  { three UPX streams whose unpacked lengths pass a QWord together: refused as
+    damage (ECodec), not an overflow }
+  d := Bytes([3, 1, 2, 1, 0, 0, 10, $FF, $FF, $FF, $FF, $FF, $FF, $FF, $FF, $7F,
+              1, 2, 1, 0, 0, 10, $FF, $FF, $FF, $FF, $FF, $FF, $FF, $FF, $7F,
+              1, 2, 1, 0, 0, 10, 102, $40, 100, 0]);
+  Check(TryDecode(d, 30) = nil, 'lengths that pass a QWord together');
   Check(CodecEncode(a, st, cmPrepareData) = nil, 'prepared data: nothing without streams');
   if ParamCount >= 1 then Save(p3, ParamStr(1));
   Writeln('blocks: ', Length(a), ' -> ', Length(p3), ' B, ', GetTickCount64 - t, ' ms');

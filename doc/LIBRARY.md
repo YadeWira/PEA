@@ -11,8 +11,10 @@ shape, and their code where the format does not differ):
   that filter.
 
 PEA's formats are not frozen before 0.9.0: a `.pea`, a filter stream or a
-7-Zip archive a later release wrote may not open in an earlier one, which
-then says so (`PEA_E_VERSION`, 7-Zip's "Unsupported Method").
+7-Zip archive a later release wrote may not open in an earlier one. It
+then says `PEA_E_VERSION` (7-Zip's "Unsupported Method") for a format
+number or a record past its own, or `PEA_E_DATA` ("Data Error") when only
+the way a `.pea`'s data is coded is new.
 
 It is built from `pas/lib/`: `pealib.pas` (the library, its exports and
 PEA's codec), `peafilter.c` (the filter), `pea7z.c` (7-Zip's interfaces).
@@ -139,7 +141,7 @@ records, each a tag byte:
   02 size n pad 0... stream
                           (since 0.6.0) a prepared one: `size` bytes as a
                           .pea of n bytes with nothing coded (size <= 256
-                          MiB, 0 < n <= 512 MiB), after a byte pad (0 to
+                          MiB, 0 < n <= 256 MiB), after a byte pad (0 to
                           15) and that many zero bytes, which put the .pea
                           at a multiple of 16 in the stream
   FF                      the end
@@ -167,6 +169,13 @@ byte of it as it was; when not, it is raw bytes as at the other levels. The
 filter cannot tell an overlay from the next file of the archive, so the
 deflate streams of a file that comes right after an executable are opened
 as well. Everything is decoded back and compared before it is written.
+
+The streams' contents are at most 8 times the executable (or what follows
+it) and 4 MiB more, and a prepared `.pea` 256 MiB; the streams past that
+stay packed. Each is held whole while it is made and read back, two or
+three times over: a large installer may take some hundreds of MB, packing
+and extracting, where the other levels take about 150 MB a file. When
+there is no memory for one, packing, it goes out as raw bytes.
 
 ### Threads
 
@@ -216,11 +225,15 @@ chain's; to set PEA1's alone, name it in the method:
 **For a set of programs `PEA1:x0` is the one to use**: the smallest
 archives on Windows and ARM64 programs, and the quickest of the three to
 extract. PEA1 has to be followed by a compressor there.
+7-Zip keeps LZMA2's dictionary to the size of the files it was given
+(`-m1=LZMA2:d=256m` does not change that), and the installers' contents
+are larger once opened: of a few installers alike it misses some of what
+they share.
 
 PEA1 also takes its threads there (`PEA1:mt2`); any other option of a method
 (`d64m`, say) is accepted and means nothing to it. Extracting takes no level. A plugin of PEA 0.4.1 or earlier does not read an
-archive written at the fast level, nor one of 0.5.0 a prepared one
-("Unsupported Method").
+archive written at the fast level ("Data Error"), nor one of 0.5.0 or
+earlier a prepared one ("Unsupported Method").
 
 Measured on 24/12/2026 with PEA 0.4.0 and 7-Zip 25.01 on Linux (`-mx=9
 -mmt=8`, solid; the machine busy, so the times are rough), on copies of the
