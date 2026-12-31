@@ -8,9 +8,10 @@ has the layout, and the unit headers have the details.
    (`peadefl`), everywhere else.
 2. **Cut the file into segments**: bytes as they are, and the streams
    replaced by their unpacked bytes (`peacodec`).
-3. **Transform and model** the data: E8/E9 over the parts UPX did not
-   filter, then the context-mixing model (`peacm`, with `peax86`), or
-   LZMA (`pealzma`) with `-m1`.
+3. **Transform and model** the data: the filters for tables and code
+   (`peafilter`, `peacmx.c`), E8/E9 over what neither they nor UPX
+   filtered, then the context-mixing model (`peacmx.c`), or LZMA
+   (`pealzma`) with `-m1`.
 4. **Verify**: decode the `.pea` in memory and compare it with the input
    before anything is written; a file the model does not make smaller is
    stored as it is.
@@ -182,7 +183,7 @@ on every platform, compiler and build; CI checks this on five platforms.
 
 The model predicts every bit both ways, so extracting costs what
 compressing does. With `-m1` everything before it stays (UPX's and
-deflate's streams undone, tables, E8/E9, ARM64's filter) and LZMA codes
+deflate's streams undone, tables, E8/E9, the x86 and ARM64 code filters) and LZMA codes
 the result: larger files, extracted many times faster. The match finder
 and the optimal parse are `pealzma`'s, the one that rebuilds UPX's LZMA
 streams, with 32 fast bytes. Two others were tried on the same data: a
@@ -206,9 +207,9 @@ file, the file is stored as it is behind the 30-byte header.
 
 | file | size | xz -9e | xz with the x86 filter | zpaq -m5 | PEA |
 |---|---|---|---|---|---|
-| bash (ELF x86-64) | 1,298,416 | 523,720 | 491,044 | 435,813 | 409,087 |
-| the same bash packed with UPX `--best` (UCL build) | 585,284 | 577,120 | | | 408,143 |
-| UPX 3.96's own win32 executable (LZMA, filter 0x49) | 411,648 | | | | 369,609 |
+| bash (ELF x86-64) | 1,298,416 | 523,712 | 491,036 | 435,817 | 325,944 |
+| a bash packed with UPX `--best` (UCL build) | 585,284 | 577,112 | 577,156 | 571,785 | 357,502 |
+| UPX 3.96's own win32 executable (LZMA, filter 0x49) | 411,648 | 409,444 | 409,440 | 409,970 | 305,289 |
 
-The wiki's Benchmarks page has the sets and the comparisons with other
+PEA 0.7.0, December 2026. The wiki's Benchmarks page has the sets and the comparisons with other
 tools.

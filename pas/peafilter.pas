@@ -261,7 +261,7 @@ begin
       1, 14, 15:  { SHT_PROGBITS, INIT_ARRAY, FINI_ARRAY }
         if NameIs(a, nameAt, '.eh_frame_hdr') then begin
           { a 12-byte header, then pairs of 4-byte numbers }
-          if size > 12 then Add(list, a, off + 12, size - 12, 4, 2, 0);
+          if (size > 12) and (off <= QWord(Length(a))) then Add(list, a, off + 12, size - 12, 4, 2, 0);
         end else if NameIs(a, nameAt, '.got') or NameIs(a, nameAt, '.got.plt') or
                     NameIs(a, nameAt, '.init_array') then begin
           if is64 then Add(list, a, off, size, 8, 1, 0) else Add(list, a, off, size, 4, 1, 0);
@@ -378,8 +378,35 @@ begin
   Result := (At(a, pe, 4) <> $4550) or (At(a, pe + 4, 2) = PE_I386);
 end;
 
+{ By offset, those at the same one in the order they came (which of them is
+  kept depends on it): merges, for a file may name 65535 sections backwards. }
+procedure SortFilters(var f: TFilters);
+var g, h: TFilters; w, lo, mid, hi, i, j, k, n: SizeInt;
+begin
+  n := Length(f);
+  g := nil; SetLength(g, n);
+  w := 1;
+  while w < n do begin
+    lo := 0;
+    while lo < n do begin
+      mid := lo + w; if mid > n then mid := n;
+      hi := mid + w; if hi > n then hi := n;
+      i := lo; j := mid;
+      for k := lo to hi - 1 do
+        if (i < mid) and ((j >= hi) or (f[i].First <= f[j].First)) then begin
+          g[k] := f[i]; Inc(i);
+        end else begin
+          g[k] := f[j]; Inc(j);
+        end;
+      lo := hi;
+    end;
+    h := f; f := g; g := h;
+    w := 2 * w;
+  end;
+end;
+
 function FindFilters(const a: TBytes): TFilters;
-var i, j, n: SizeInt; t: TFilter;
+var i, n: SizeInt;
 begin
   Result := nil;
   if (Length(a) >= 4) and (a[0] = $7F) and (a[1] = Ord('E')) and (a[2] = Ord('L')) and (a[3] = Ord('F')) then
@@ -392,15 +419,7 @@ begin
     for i := 0 to FatSlices(a) - 1 do
       FindMacho(a, AtBE(a, 8 + 20 * i + 8), Result);
   { by offset; one that starts inside the one before is dropped }
-  for i := 1 to High(Result) do begin
-    t := Result[i];
-    j := i - 1;
-    while (j >= 0) and (Result[j].First > t.First) do begin
-      Result[j + 1] := Result[j];
-      Dec(j);
-    end;
-    Result[j + 1] := t;
-  end;
+  SortFilters(Result);
   n := 0;
   for i := 0 to High(Result) do
     if (n = 0) or (Result[i].First >= Result[n - 1].First + Result[n - 1].Len) then begin

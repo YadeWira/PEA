@@ -161,6 +161,7 @@ position (in the data) of the byte after it; for the displacement of a
 ModRM with mod = 0 and rm = 5, with W = 5, the position of the byte after
 the instruction (the displacement's end plus the immediate's length); for
 any other, nothing. Changed or not, it is written highest byte first.
+Earlier versions refuse a file with these filters ("an unknown filter").
 
 A reader undoes E8/E9 first, then each filter (columns to
 records, then the sums from the start). It reads no executable: the list
@@ -169,8 +170,8 @@ section headers (relocations, symbol tables, `.eh_frame_hdr`, `.got`,
 `.got.plt`, `.init_array`) or PE's `.reloc`, and ARM64 code from the
 executable sections of an ARM64 ELF, PE or Mach-O (universal ones too),
 and x86 code from the executable sections of an ELF and the code sections
-of a PE (as much of each as is there; a table, only whole), when they lie in bytes of a kind 0 segment, and the same tables of an
-executable that is a kind 3 segment's unpacked bytes (`pas/peafilter.pas`).
+of a PE (as much of each as is there; a table, only whole), when they lie in bytes of a kind 0 segment, and the same tables
+and x86 code (not ARM64's) of an executable that is a kind 3 segment's unpacked bytes (`pas/peafilter.pas`).
 
 **Kind 3** (since 0.4.0). A raw deflate stream (RFC 1951), or a zlib one
 with its 2-byte header and, when it is right, its Adler-32. The recipe is

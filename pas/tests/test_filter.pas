@@ -129,12 +129,34 @@ end;
 
 { the made-up ELF as it is, then damaged and cut at random }
 procedure Headers;
-var a, b: TBytes; n, t, i, k: SizeInt; list: TFilters; last: SizeInt;
+var a, b: TBytes; n, t, i, k: SizeInt; list: TFilters; last: SizeInt; tick: QWord;
 begin
   a := MakeElf;
   n := Length(a);
   list := FindFilters(a);
   Check(Length(list) = 4, 'the four tables found, not ' + IntToStr(Length(list)));
+  { .eh_frame_hdr (section 3) at 2^64 - 1: not taken, and no overflow }
+  b := Copy(a);
+  for k := 24 to 31 do b[64 + 5 * 128 + 3 * 64 + k] := $FF;
+  Check(Length(FindFilters(b)) = 3, 'a section past 2^64');
+  { 60000 code sections, the last first: found in order, and at once }
+  b := Copy(a, 0, 64); SetLength(b, 64 + 60001 * 64 + 60000 * 64);
+  FillChar(b[64], Length(b) - 64, 0);
+  b[18] := 62; b[40] := 64; b[41] := 0; b[60] := 60001 and $FF; b[61] := 60001 shr 8; b[62] := 0;
+  for i := 1 to 60000 do begin
+    k := 64 + i * 64;
+    b[k + 4] := 1; b[k + 8] := 4;       { SHT_PROGBITS, executable }
+    n := 64 + 60001 * 64 + (60000 - i) * 64;
+    for t := 0 to 3 do b[k + 24 + t] := (n shr (8 * t)) and $FF;
+    b[k + 32] := 64;
+  end;
+  tick := GetTickCount64;
+  list := FindFilters(b);
+  Check(Length(list) = 60000, '60000 sections, not ' + IntToStr(Length(list)));
+  for i := 1 to High(list) do
+    if list[i].First <> list[i - 1].First + 64 then begin Check(False, 'sections in order'); Break; end;
+  Check(GetTickCount64 - tick < 5000, '60000 sections: too slow');
+  n := Length(a);
   for t := 1 to 20000 do begin
     b := Copy(a);
     for k := 0 to Rnd(20) do

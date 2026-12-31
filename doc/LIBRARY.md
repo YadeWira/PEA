@@ -236,7 +236,10 @@ they share.
 PEA1 also takes its threads there (`PEA1:mt2`); any other option of a method
 (`d64m`, say) is accepted and means nothing to it. Extracting takes no level. A plugin of PEA 0.4.1 or earlier does not read an
 archive written at the fast level ("Data Error"), nor one of 0.5.0 or
-earlier a prepared one ("Unsupported Method").
+earlier a prepared one ("Unsupported Method"). One of 0.6.0 or earlier does
+not read what 0.7.0 writes for x86 programs at any level, nor for any
+executable at the default one ("Data Error"); 0.7.0 reads the archives of
+all of them.
 
 Measured on 30 and 31/12/2026 with PEA 0.6.0 and 7-Zip 25.01 on Linux
 (`-mx=9 -mmt4`, solid, LZMA2 after PEA1), every archive extracted and
