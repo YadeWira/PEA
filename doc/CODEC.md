@@ -120,12 +120,12 @@ repeats before the part that changes. Alone it makes the Linux set's
 **Version 3** (`peacmx.c`; since 0.7.0) is what is written. It is a model
 of the same kind as version 2, below, with:
 
-- **32 hashed contexts** instead of 14: the instruction so far (opcode,
-  ModRM, SIB) alone and with one, two and three instructions before it;
+- **24 hashed contexts** instead of 14: the instruction so far (opcode,
+  ModRM, SIB) alone and with one and two instructions before it;
   the opcodes of the five before; the bytes of the field so far; the last
   displacement used with the same base register; for data, the bytes
   above in tables of 4- and 8-byte fields, the record length seen last,
-  the word and the word before in text, the byte the match model expects;
+  the word so far in text, the byte the match model expects;
 - **two predictions from each**: a 12-bit probability that adapts by 2/3,
   2/5, 2/7 and then 1/6 of the error, and, from the last three bits seen
   in that context, what followed such a history, learned per context. Both
@@ -138,11 +138,12 @@ of the same kind as version 2, below, with:
 - **three APM stages**: version 2's two, and one by the instruction so far;
 - probabilities of 16 bits in the coder.
 
-For 32-bit x86 the parser works in 32-bit mode; for ARM64, twelve contexts
+For 32-bit x86 the parser works in 32-bit mode; for ARM64, ten contexts
 are of the 4-byte instruction and the three before it. It is in C, with
-SSE2, NEON and plain paths that give the same bytes. With more than twice
-the contexts it takes 15 to 35% longer than version 2, and about 150 MB of
-memory for a block of 8 MiB.
+SSE2, NEON and plain paths that give the same bytes. An AVX2 path was
+measured and left out: 2% faster, since the time goes in reading and
+writing the tables, not in the sums. Eight more contexts made files 0.6%
+smaller and took a quarter more time and memory.
 
 **`peacm`** (versions 1 and 2, which only open older files) codes the data one bit at a time with a binary arithmetic
 coder (32-bit, carryless, 12-bit probabilities). Each bit's probability

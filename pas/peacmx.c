@@ -2,7 +2,7 @@
  * x86 code filter that goes before it. See doc/CODEC.md.
  *
  * A binary context-mixing coder like peacm's version 2 with, for each of
- * its 32 hashed contexts, two predictions: a fast-adapting probability, and
+ * its 24 hashed contexts, two predictions: a fast-adapting probability, and
  * what followed the last three bits seen there, learned per context. Three
  * mixers, whose outputs a fourth weighs, and three APM stages follow.
  * peax86's instruction parser is here too, for 64-bit and for 32-bit code.
@@ -216,8 +216,8 @@ ENTRY void pea_x86_filter(u8 *b, size_t n, u32 base, int m32, int back) {
 
 /* --------------------------------------------------------------- the model */
 
-#define NC 32                    /* hashed contexts */
-#define NI 72                    /* mixer inputs: 2 a context, orders 1 and 0, two matches, bias; to a multiple of 8 */
+#define NC 24                    /* hashed contexts; a multiple of 8 */
+#define NI 56                    /* mixer inputs: 2 a context, orders 1 and 0, two matches, bias; to a multiple of 8 */
 #define NS 3                     /* mixers */
 #define MMBITS 20
 #define SLOT0 0x8001             /* probability 1/2, no history */
@@ -250,7 +250,7 @@ typedef struct {
   int hb, arch;
   size_t n, i;                   /* size of the data, position */
   u32 *mt[2]; int mshift;        /* match tables: where a hash was last, 2^(32 - mshift) places */
-  u32 c4, c8, word, pword;
+  u32 c4, c8, word;
   size_t mp[2]; int ml[2];
   int rl, rcand, rcnt;
   u32 x1, x2, x;
@@ -438,7 +438,9 @@ INL void learn(u16 *z, u16 *iv, int y) {
 
 INL int min(int a, int b) { return a < b ? a : b; }
 
-/* the context hashes for the byte at m->i; h: the bytes before it */
+/* the context hashes for the byte at m->i; h: the bytes before it. Eight
+ * more were tried, orders 4, 6 and 8 among them: 0.6% smaller, and a
+ * quarter more time and memory */
 static void contexts(cmx *m, const u8 *h, int kind, u32 op) {
   u32 *hh = m->hh, c4 = m->c4, c8 = m->c8;
   size_t i = m->i;
@@ -456,53 +458,44 @@ static void contexts(cmx *m, const u8 *h, int kind, u32 op) {
       k = c4 << r; a = c4 >> l | c8 << r; b = c8 >> l | c12 << r; c = c12 >> l;
     }
 #define OPC 0xFFE00000u
-    hh[3] = H(H(51, k), at);
-    hh[5] = H(H(52, k), (a & OPC) | at);
-    hh[6] = H(H(53, a), at);
-    hh[12] = H(H(54, (a & OPC) | (b & OPC) >> 11), k ^ at);
-    hh[14] = H(H(55, (a & OPC) | (b & OPC) >> 11), H(k ^ at, c & OPC));
-    hh[15] = H(H(56, a), H(k, at));
-    hh[16] = H(H(H(57, a), b), H(k, at));
-    hh[18] = H(H(58, a & 31), H(k, at));                       /* the register written before */
-    hh[21] = H(H(59, (a & 31) | (b & 31) << 5), H(k, at));
-    hh[22] = H(H(60, k & OPC), (c4 & 255) << 2 | at);
-    hh[23] = H(H(61, b), H(k & OPC, at));
-    hh[20] = H(H(62, (a >> 5 & 31) | (a & 31) << 5), H(k, at));
+    hh[0] = H(H(51, k), at);
+    hh[1] = H(H(52, k), (a & OPC) | at);
+    hh[2] = H(H(53, a), at);
+    hh[3] = H(H(54, (a & OPC) | (b & OPC) >> 11), k ^ at);
+    hh[4] = H(H(55, (a & OPC) | (b & OPC) >> 11), H(k ^ at, c & OPC));
+    hh[5] = H(H(56, a), H(k, at));
+    hh[6] = H(H(H(57, a), b), H(k, at));
+    hh[7] = H(H(59, (a & 31) | (b & 31) << 5), H(k, at));      /* the registers written before */
+    hh[8] = H(H(61, b), H(k & OPC, at));
+    hh[9] = H(H(62, (a >> 5 & 31) | (a & 31) << 5), H(k, at));
+    hh[10] = H(H(4, c4), c8 & 0xFFFF);
   } else {
     u32 pp = (X->s1 & 0x3FF) | (X->s2 & 0x3FF) << 10, k3 = (X->s3 & 0x3FF);
-    hh[3] = H(H(80, m->word), m->pword);
-    hh[5] = H((u32)kind | op << 4 | 0x80000000u, pp);
-    hh[6] = H((u32)kind | op << 4 | (u32)X->pos << 14 | 0x40000000u, c4 & 255);
-    hh[12] = H(H(38, pp), (u32)kind | op << 4 | (c4 & 255) << 16);
-    hh[14] = H(H(60, X->cur), (u32)kind | (u32)X->rem << 4);
-    hh[15] = H(H(H(61, X->cur), X->s1), (u32)kind);
-    hh[16] = H(H(H(H(62, X->cur), X->s1), X->s2), (u32)kind);
-    hh[18] = H(H(H(64, X->cur), X->s1 ^ X->s2 * 3), X->s3);
-    hh[20] = H(H(65, X->fld), (u32)kind << 4 | (u32)X->rem);
-    hh[21] = H(H(66, X->s1 & 0x3FF), (X->s2 & 0x3FF) | k3 << 10 | (u32)kind << 20) ^ H(67, X->cur);
-    hh[22] = H(H(68, m->lastd[X->modrm & 7]), (u32)kind | (u32)(X->modrm & 0xC7) << 4 | (u32)X->rem << 12);
-    hh[23] = H(H(H(69, pp | k3 << 20), (X->s4 & 0x3FF) | (X->s5 & 0x3FF) << 10), X->cur + (u32)kind);
+    hh[0] = H((u32)kind | op << 4 | 0x80000000u, pp);
+    hh[1] = H((u32)kind | op << 4 | (u32)X->pos << 14 | 0x40000000u, c4 & 255);
+    hh[2] = H(H(60, X->cur), (u32)kind | (u32)X->rem << 4);
+    hh[3] = H(H(H(61, X->cur), X->s1), (u32)kind);
+    hh[4] = H(H(H(H(62, X->cur), X->s1), X->s2), (u32)kind);
+    hh[5] = H(H(65, X->fld), (u32)kind << 4 | (u32)X->rem);
+    hh[6] = H(H(66, X->s1 & 0x3FF), (X->s2 & 0x3FF) | k3 << 10 | (u32)kind << 20) ^ H(67, X->cur);
+    hh[7] = H(H(68, m->lastd[X->modrm & 7]), (u32)kind | (u32)(X->modrm & 0xC7) << 4 | (u32)X->rem << 12);
+    hh[8] = H(H(H(69, pp | k3 << 20), (X->s4 & 0x3FF) | (X->s5 & 0x3FF) << 10), X->cur + (u32)kind);
+    hh[9] = H(H(84, br | B(2 * rl) << 8), (u32)rl << 8);
+    hh[10] = H(H(85, b4 << 8 | (c4 & 255) | (c4 >> 8 & 255) << 16), at);
   }
-  hh[0] = H(1, c4 & 0xFFFF);
-  hh[1] = H(2, c4 & 0xFFFFFF);
-  hh[2] = H(3, c4);
-  hh[4] = H(5, c4 & 0xFFFF00);
-  hh[7] = H(33, c4 & 0xE0E0E0);
-  hh[8] = H(40, (c4 & 0xFF000000u) | (c8 >> 8 & 0xFF0000) | at);
-  hh[9] = H(34, at << 24 | (c4 & 0xFF000000u) | (c8 & 0xFF0000));
-  hh[10] = H(H(31, c4), c8);
-  hh[11] = H(43, c4 & 0xF0F0F0F0u);
-  hh[13] = H(42, c4 & 0xFF000000u);
-  hh[17] = H(H(81, b4 | b8 << 8 | B(12) << 16), at);
-  hh[19] = H(H(4, c4), c8 & 0xFFFF);
-  hh[24] = H(H(70, m->word), c4 & 255);
-  hh[25] = H(H(82, b8 | B(16) << 8 | ((u32)i & 7) << 16), (c4 & 255) >> 4);
-  hh[26] = H(H(72, c4 & 0xFFFF), c8 >> 16 | ((u32)i & 7) << 16);
-  hh[27] = H(H(83, (c4 >> 8 & 255) | b4 << 8 | (c8 >> 8 & 255) << 16), 0);
-  hh[28] = H(H(84, br | B(2 * rl) << 8), (u32)rl << 8);
-  hh[29] = H(H(85, b4 << 8 | (c4 & 255) | (c4 >> 8 & 255) << 16), at);
-  hh[30] = m->ml[0] > 0 ? H(H(86, h[m->mp[0]] | (u32)min(m->ml[0], 15) << 8), c4 & 255) : H(87, c4 & 0xFFFF);
-  hh[31] = H(H(88, br | (c4 & 255) << 8), (u32)rl);
+  hh[11] = H(1, c4 & 0xFFFF);
+  hh[12] = H(2, c4 & 0xFFFFFF);
+  hh[13] = H(5, c4 & 0xFFFF00);
+  hh[14] = H(33, c4 & 0xE0E0E0);
+  hh[15] = H(40, (c4 & 0xFF000000u) | (c8 >> 8 & 0xFF0000) | at);
+  hh[16] = H(34, at << 24 | (c4 & 0xFF000000u) | (c8 & 0xFF0000));
+  hh[17] = H(43, c4 & 0xF0F0F0F0u);
+  hh[18] = H(42, c4 & 0xFF000000u);
+  hh[19] = H(H(70, m->word), c4 & 255);
+  hh[20] = H(H(82, b8 | B(16) << 8 | ((u32)i & 7) << 16), (c4 & 255) >> 4);
+  hh[21] = H(H(72, c4 & 0xFFFF), c8 >> 16 | ((u32)i & 7) << 16);
+  hh[22] = H(H(83, (c4 >> 8 & 255) | b4 << 8 | (c8 >> 8 & 255) << 16), 0);
+  hh[23] = m->ml[0] > 0 ? H(H(86, h[m->mp[0]] | (u32)min(m->ml[0], 15) << 8), c4 & 255) : H(87, c4 & 0xFFFF);
 #undef B
 }
 
@@ -660,9 +653,9 @@ static void advance(cmx *m, const u8 *h, int byte) {
     x_step(X, byte);
     if (k0 == K_DISP && X->kind != K_DISP) m->lastd[r0] = (f0 << 8 | (u32)byte) + 1;
   }
-  /* text: the word so far, and the one before */
+  /* text: the word so far */
   if ((lc >= 'a' && lc <= 'z') || byte >= 128) m->word = H(m->word, lc);
-  else { if (m->word) m->pword = m->word; m->word = 0; }
+  else m->word = 0;
   /* records: the distance at which a byte came back three times running */
   {
     size_t r = i + 1 - m->lastPos[byte];
