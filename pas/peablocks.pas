@@ -135,9 +135,15 @@ begin
       { the first failure counts; the other threads stop at their next block }
       if not failed then begin
         failOOM := e is EOutOfMemory;
-        failMsg := e.ClassName + ': ' + e.Message;
+        failed := True;
+        { the text needs memory: without it the failure still counts, and
+          nothing leaves here, since the caller has helpers to wait for }
+        try
+          failMsg := e.ClassName + ': ' + e.Message;
+        except
+          failOOM := True;
+        end;
       end;
-      failed := True;
     end;
   end;
 end;
@@ -169,6 +175,8 @@ begin
       except
         { a thread the system refuses: this one does the work }
         on EThread do begin InterLockedIncrement(budget^); Break; end;
+        { nor memory for its object: the helpers already started use r }
+        on EOutOfMemory do begin InterLockedIncrement(budget^); Break; end;
       end;
       helpers[h].run := r;
       helpers[h].Start;

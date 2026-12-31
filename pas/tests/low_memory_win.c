@@ -9,7 +9,10 @@
    pea_filter_decode once for each limit, in a process of its own that puts
    itself in a job object: it may commit so many KB more than it has. After
    the call, HeapValidate on the process heap, which is the library's too;
-   then the same call without the limit. Writes <file>.st and <file>.sf (the
+   then the same call without the limit. A process that ends with 226 is
+   tried again, up to three times: another thread took the memory a new one
+   needed to start, a gap FreePascal leaves (peareserve; PZA saw it in 4 of
+   3216 calls). Writes <file>.st and <file>.sf (the
    two streams). Built with MinGW:
        gcc -O1 -static low_memory_win.c -lpsapi */
 #define _WIN32_WINNT 0x0601
@@ -127,6 +130,26 @@ static int save(const char *name, const void *p, size_t n) {
   return f && fwrite(p, 1, n, f) == n && !fclose(f);
 }
 
+/* the call in a process of its own; 0 when Windows gives none */
+static int start(PROCESS_INFORMATION *p, char **argv, long kb, int op) {
+  char line[2000]; STARTUPINFOA si = { sizeof si };
+  snprintf(line, sizeof line, "\"%s\" \"%s\" \"%s\" %d %ld 0 0 %d", argv[0], argv[1], argv[2], threads, kb, op);
+  /* out of a job this process may be in: before Windows 8 a process has one */
+  return CreateProcessA(NULL, line, NULL, NULL, FALSE, CREATE_BREAKAWAY_FROM_JOB, NULL, NULL, &si, p) ||
+         CreateProcessA(NULL, line, NULL, NULL, FALSE, 0, NULL, NULL, &si, p);
+}
+
+static DWORD ended(PROCESS_INFORMATION *p) {
+  DWORD code;
+  if (WaitForSingleObject(p->hProcess, 60000)) {
+    TerminateProcess(p->hProcess, HANG);
+    WaitForSingleObject(p->hProcess, 5000);
+  }
+  GetExitCodeProcess(p->hProcess, &code);
+  CloseHandle(p->hProcess); CloseHandle(p->hThread);
+  return code;
+}
+
 int main(int argc, char **argv) {
   SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
   if (argc < 7) { fprintf(stderr, "low_memory_win <pea.dll> <file> <threads> <from KB> <to KB> <step KB>\n"); return 2; }
@@ -149,29 +172,23 @@ int main(int argc, char **argv) {
   if (call(FILTER, &out, &size) || !save(namf, out, size)) { printf("FAIL: %s, filter\n", file); return 1; }
 
   long from = atol(argv[4]), to = atol(argv[5]), step = atol(argv[6]);
-  int calls = 0, fitted = 0, bad = 0;
+  int calls = 0, fitted = 0, bad = 0, gaps = 0;
   for (int op = 0; op < OPS; op++) {
     int calls0 = calls, failed0 = 0, shown = 0, not3 = 0; DWORD t0 = GetTickCount();
     for (long kb = from; kb <= to;) {
       PROCESS_INFORMATION p[PAR]; long at[PAR]; int n = 0;
       for (; n < PAR && kb <= to; n++, kb += step) {
-        char line[2000]; STARTUPINFOA si = { sizeof si };
-        snprintf(line, sizeof line, "\"%s\" \"%s\" \"%s\" %d %ld 0 0 %d", argv[0], dll, file, threads, kb, op);
         at[n] = kb;
-        /* out of a job this process may be in: before Windows 8 a process has one */
-        if (!CreateProcessA(NULL, line, NULL, NULL, FALSE, CREATE_BREAKAWAY_FROM_JOB, NULL, NULL, &si, &p[n]) &&
-            !CreateProcessA(NULL, line, NULL, NULL, FALSE, 0, NULL, NULL, &si, &p[n])) {
+        if (!start(&p[n], argv, kb, op)) {
           printf("FAIL: no process, error %lu\n", GetLastError()); return 1;
         }
       }
       for (int i = 0; i < n; i++) {
-        DWORD code;
-        if (WaitForSingleObject(p[i].hProcess, 60000)) {
-          TerminateProcess(p[i].hProcess, HANG);
-          WaitForSingleObject(p[i].hProcess, 5000);
+        DWORD code = ended(&p[i]);
+        for (int again = 0; code == 226 && again < 2 && start(&p[i], argv, at[i], op); again++) {
+          gaps++;
+          code = ended(&p[i]);
         }
-        GetExitCodeProcess(p[i].hProcess, &code);
-        CloseHandle(p[i].hProcess); CloseHandle(p[i].hThread);
         calls++;
         if (code == OK) { fitted++; continue; }
         failed0++;
@@ -195,6 +212,7 @@ int main(int argc, char **argv) {
     if (!failed0 && op != FILTER) { bad++; printf("FAIL: %s: the limits test nothing\n", opName[op]); }
     fflush(stdout);
   }
-  printf("low memory: %s, %d threads: %d calls, %d had enough, %d failures\n", file, threads, calls, fitted, bad);
+  printf("low memory: %s, %d threads: %d calls, %d had enough, %d tried again, %d failures\n",
+         file, threads, calls, fitted, gaps, bad);
   return bad > 0;
 }
