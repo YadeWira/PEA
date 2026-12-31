@@ -25,6 +25,10 @@ expect 0 "a takes an empty file"    "$PEA" a c.bin
 expect 2 "unknown command"         "$PEA" zz a.exe
 expect 2 "unknown option"          "$PEA" a --zz a.exe
 expect 2 "--cpu=avx2 refused"      "$PEA" a --cpu=avx2 a.exe
+expect 0 "a -m1"                   "$PEA" a -m1 -o fast.pea a.exe
+expect 0 "t of a -m1 .pea"         "$PEA" t fast.pea
+expect 2 "-m3 refused"             "$PEA" a -m3 a.exe
+expect 2 "-m1 is not for x"        "$PEA" x -m1 fast.pea
 expect 0 "t"                       "$PEA" t a.exe.pea b.txt.pea
 expect 0 "list"                    "$PEA" list a.exe.pea
 expect 0 "info on a file and its .pea"    "$PEA" info a.exe a.exe.pea

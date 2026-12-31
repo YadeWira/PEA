@@ -61,6 +61,11 @@ type
     DeflBytes, DeflPlain, DeflRecipes: QWord;
   end;
 
+var
+  { pea a -m1: LZMA in the model's place, a larger .pea much sooner. Set
+    before any thread codes; decoding takes either }
+  CodecFast: Boolean = False;
+
 { The coded payload of a: its UPX streams unpacked (if any), and all of
   it through the model. }
 function CodecEncode(const a: TBytes; out st: TCodecStats): TBytes;
@@ -103,6 +108,9 @@ const
   DEFL_BATCH_BYTES = 2 shl 20;
   MODEL_CM = 1;
   MODEL_CM_BLOCKS = 2;
+  { the same two with LZMA in the model's place; always with MODEL_V2 }
+  MODEL_LZMA = 3;
+  MODEL_LZMA_BLOCKS = 4;
   { added to the model byte: a list of table filters (peafilter) follows
     the data length }
   MODEL_FILTERED = $80;
@@ -563,6 +571,7 @@ begin
   MapFilters;
   ds := nil;
   if data.n > CmBlockTarget then modelByte := MODEL_CM_BLOCKS else modelByte := MODEL_CM;
+  if CodecFast then Inc(modelByte, MODEL_LZMA - MODEL_CM);
   if filters <> nil then modelByte := modelByte or MODEL_FILTERED;
   { ARM64 code and nothing else, with its sections found: the ARM64 model }
   arm := False;
@@ -571,6 +580,8 @@ begin
       if filters[i2].W = FILTER_ARM64 then arm := True;
   if arm then begin ver := CM_V2A64; modelByte := modelByte or MODEL_ARM64; end
   else ver := CM_V2;
+  if CodecFast then
+    if arm then ver := CM_LZMA_A64 else ver := CM_LZMA;
   b.Put(modelByte or MODEL_V2);
   b.PutVar(data.n);
   if filters <> nil then PutFilters;
@@ -591,7 +602,7 @@ begin
       for i := 0 to High(blocks) do b.PutBytes(blocks[i], 0, Length(blocks[i]));
     end else begin
       if checked then cm := CmCompressChecked(data.d, 0, data.n, ver)
-      else cm := CmCompress(data.d, 0, data.n, ver);
+      else cm := CmCompressOne(data.d, 0, data.n, ver);
       b.PutBytes(cm, 0, Length(cm));
     end;
   end;
@@ -779,7 +790,11 @@ begin
     ver := CM_V2A64;
   end;
   model := model and not (MODEL_FILTERED or MODEL_V2 or MODEL_ARM64);
-  if (model <> MODEL_CM) and (model <> MODEL_CM_BLOCKS) then raise ECodec.Create('damaged: an unknown model');
+  if (model = MODEL_LZMA) or (model = MODEL_LZMA_BLOCKS) then begin
+    if ver = CM_V1 then raise ECodec.Create('damaged: an unknown model');
+    if arm then ver := CM_LZMA_A64 else ver := CM_LZMA;
+    Dec(model, MODEL_LZMA - MODEL_CM);
+  end else if (model <> MODEL_CM) and (model <> MODEL_CM_BLOCKS) then raise ECodec.Create('damaged: an unknown model');
   dlen := GetVar;
   dsum := 0;
   for i := 0 to nseg - 1 do
@@ -818,7 +833,7 @@ begin
       if QWord(Length(known)) <> dlen then raise ECodec.Create('the checked data is not the stream''s length');
       data := Copy(known);
     end else
-      data := CmDecompress(c, p, Length(c) - p, dlen, ver);
+      data := CmDecompressOne(c, p, Length(c) - p, dlen, ver);
   end else begin
     bv := GetVar;
     if (bv < CM_BLOCK_MIN) or (bv > CM_BLOCK_MAX) then raise ECodec.Create('damaged: the block size');

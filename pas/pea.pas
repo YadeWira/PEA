@@ -25,7 +25,7 @@ program pea;
 uses
   {$ifdef UNIX} cthreads, BaseUnix, {$endif}
   {$ifdef MSWINDOWS} Windows, {$endif}
-  SysUtils, Classes, peablake3, peaformat, peapack, peafs, peathread, pealimits, peablocks, peaexe,
+  SysUtils, Classes, peablake3, peaformat, peapack, peafs, peathread, pealimits, peablocks, peacodec, peaexe,
   { the commands for reporting and checking (doc/CLI.md); each format's
     info provider registers itself, the .pea's first (a stored .pea holds
     the file as it is) }
@@ -39,7 +39,7 @@ var
   inputs: TStringList;
   outArg: string;          { -o: a name, or a directory }
   outDir: string;          { --output-dir }
-  force, keepCorrupt, dryRun, quiet, noVerify, cleanTemps: Boolean;
+  force, keepCorrupt, dryRun, quiet, noVerify, cleanTemps, modeGiven: Boolean;
   threads: Integer;
   { --stats, --json; report's --with-file; bench's -r }
   stats, jsonOut, withFile: Boolean;
@@ -225,6 +225,8 @@ begin
   Writeln('  -th N, --threads=N   threads (default: the processors, up to 8): files at once,');
   Writeln('                       and a file above 8 MiB in blocks on the ones left free');
   Writeln('  --max-output=SIZE    x, t: refuse a declared original above SIZE (256M; 0 = no limit)');
+  Writeln('  -m1, -m2             a, bench: -m1 is faster, above all to extract, and makes');
+  Writeln('                       larger files; -m2 (the default) makes the smallest');
   Writeln('  --keep-corrupt       x: keep output that does not verify as NAME.corrupt');
   Writeln('  --no-verify          a: do not decompress the stream to check it before writing:');
   Writeln('                       faster, but a codec bug would only show when extracting');
@@ -310,7 +312,7 @@ var i: Integer; a, v: string; n: Integer; onlyFiles: Boolean;
 begin
   command := cmNone; inputs := TStringList.Create;
   outArg := ''; outDir := ''; force := False; keepCorrupt := False; dryRun := False; quiet := False;
-  noVerify := False; cleanTemps := False;
+  noVerify := False; cleanTemps := False; modeGiven := False;
   stats := False; jsonOut := False; withFile := False; runs := 3; runsGiven := False; thGiven := False;
   cpuGiven := False;
   threads := DefaultThreads;
@@ -359,6 +361,8 @@ begin
     else if (a = '-q') or (a = '--quiet') then quiet := True
     else if a = '--keep-corrupt' then keepCorrupt := True
     else if a = '--no-verify' then noVerify := True
+    else if (a = '-m1') or (a = '-m2') then begin CodecFast := a = '-m1'; modeGiven := True; end
+    else if Copy(a, 1, 2) = '-m' then UsageError('"' + a + '": the modes are -m1 (fast) and -m2 (the default)')
     else if a = '--clean-temps' then cleanTemps := True
     else if a = '--no-sync' then SyncToDisk := False
     else if a = '--stats' then stats := True
@@ -393,6 +397,7 @@ begin
   if (outArg <> '') and (outDir <> '') then UsageError('-o and --output-dir together');
   if (command in [cmList, cmTest, cmInfo, cmBench, cmSelftest]) and ((outArg <> '') or (outDir <> '')) then
     UsageError(args[CommandIndex] + ' writes nothing');
+  if modeGiven and not (command in [cmCompress, cmBench]) then UsageError('-m1 and -m2 are for a and bench');
   if noVerify and (command <> cmCompress) then UsageError('--no-verify is for a');
   if stats and not (command in [cmCompress, cmExtract, cmTest, cmExe]) then UsageError('--stats is for a, x, t and exe');
   if jsonOut and not (command in [cmCompress, cmExtract, cmTest, cmInfo, cmList, cmExe]) then

@@ -59,7 +59,8 @@ per segment:
     varint  gap: from the end of the region before (the first: from the
             file's start)
     varint  length, even, > 0
-byte    model: 1 = one stream, 2 = in blocks; + 64 when the model is its
+byte    model: 1 = one stream, 2 = in blocks; 3 and 4 (after 0.4.1) =
+        the same two with LZMA in the model's place; + 64 when the model is its
         version 2; + 32 (only with the 64) when it is version 2's
         ARM64 variant; + 128 when the data is filtered
 varint  data length: the sum of the segments' lengths (kind 0) and
@@ -68,9 +69,9 @@ if filtered (below):
         varint  filter count, > 0
         per filter: varint gap, varint length (> 0), byte W, byte S, byte R
 then:   each kind 2 segment's bytes, in order
-model 2: varint  block size, 2^20 .. 2^30, below the data length
+model 2 or 4: varint  block size, 2^20 .. 2^30, below the data length
          per block: varint its stream's length
-the rest: the data, coded by the model (model 2: each block's stream,
+the rest: the data, coded by the model (2 and 4: each block's stream,
           in order)
 ```
 
@@ -81,6 +82,15 @@ version 2. With the 32 (since 0.3.0) it is the ARM64 variant of version 2:
 the writer uses it, and no E8/E9, for a file whose headers say it holds
 ARM64 code only and whose code sections it found. With the blocks of model
 2, its block size is a multiple of 4.
+
+**Models 3 and 4** (after 0.4.1; `pea a -m1`) are models 1 and 2 with
+each stream coded by LZMA instead of the model. The 64 is always there;
+the 32 means what it does with the model (ARM64 code, no E8/E9), and the
+filters and E8/E9 are the same. A stream is raw LZMA1, as the LZMA SDK's
+encoder writes it after its header, with no header and no end marker:
+lc = 3, pb = 2, and lp = 0, or 1 with the 32. Its length is known (what is
+left, or the block table's) and so is what it gives; the dictionary is
+the whole block. Earlier versions refuse these files ("an unknown model").
 
 **Model 2** (since 0.1.0). The data, after E8/E9, is cut into blocks of
 the block size (the last one what is left), and each is coded by the

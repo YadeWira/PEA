@@ -9,7 +9,8 @@ has the layout, and the unit headers have the details.
 2. **Cut the file into segments**: bytes as they are, and the streams
    replaced by their unpacked bytes (`peacodec`).
 3. **Transform and model** the data: E8/E9 over the parts UPX did not
-   filter, then the context-mixing model (`peacm`, with `peax86`).
+   filter, then the context-mixing model (`peacm`, with `peax86`), or
+   LZMA (`pealzma`) with `-m1`.
 4. **Verify**: decode the `.pea` in memory and compare it with the input
    before anything is written; a file the model does not make smaller is
    stored as it is.
@@ -138,6 +139,22 @@ averaged, and two
 APM stages (on the partial byte, and on it with the byte before) refine
 the result. All of it is integer arithmetic, so a `.pea` is the same bytes
 on every platform, compiler and build; CI checks this on five platforms.
+
+### `-m1`: LZMA in the model's place
+
+The model predicts every bit both ways, so extracting costs what
+compressing does. With `-m1` everything before it stays (UPX's and
+deflate's streams undone, tables, E8/E9, ARM64's filter) and LZMA codes
+the result: larger files, extracted many times faster. The match finder
+and the optimal parse are `pealzma`'s, the one that rebuilds UPX's LZMA
+streams, with 32 fast bytes. Two others were tried on the same data: a
+smaller context-mixing model (12 contexts) gave most of the size back
+but was only about 2.4 times faster than the full one, both ways; and
+LZMA's matches coded with mixed x86 contexts saved 5% over LZMA on Linux
+programs and extracted over 20 times slower than it.
+
+A file full of UPX or deflate streams gains less: they are rebuilt when
+extracting, whatever coded their contents.
 
 ## 4. Verify, then write
 

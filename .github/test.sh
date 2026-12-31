@@ -42,6 +42,14 @@ for f in tests/samples/*; do
   cmp -s "$f" "$D/x/$n" || { echo "FAIL: $n does not come back"; exit 1; }
 done
 echo "every sample back"
+# the same with -m1, and an ARM64 program (its .pea hashed as well)
+for f in tests/samples/* tests/arch/a64.elf; do
+  n=$(basename "$f")
+  "$OUT/pea" a -m1 -q --no-sync "$f" -o "$D/$n.m1.pea"
+  "$OUT/pea" x -q --no-sync "$D/$n.m1.pea" -o "$D/x/$n.m1"
+  cmp -s "$f" "$D/x/$n.m1" || { echo "FAIL: $n does not come back from -m1"; exit 1; }
+done
+echo "every sample back from -m1"
 # a deflate stream right after a UPX one whose last bytes look like a zlib
 # header; and a long run of a byte that is a literal of deflate's fixed
 # code, whose search once took the square of its length

@@ -70,7 +70,8 @@ begin
 end;
 
 var
-  a, p1, p3, back, d, pc, md: TBytes;
+  a, p1, p3, back, d, pc, pf, md: TBytes;
+  k: SizeInt;
   st: TCodecStats;
   spare: LongInt;
   t: QWord;
@@ -122,7 +123,7 @@ begin
     for 2000000), model, varint data length (3 bytes), varint block
     size (3 bytes), then the blocks' lengths }
   Check((p3[0] = 1) and (p3[1] = 0) and (p3[5] = $40 + 2), 'the payload starts as expected');
-  d := Copy(p3); d[5] := $40 + 3;
+  d := Copy(p3); d[5] := $40 + 5;
   Check(TryDecode(d, Length(a)) = nil, 'an unknown model refused');
   { block size below CM_BLOCK_MIN: 1 MiB is $80 $80 $40; $3F makes it smaller }
   d := Copy(p3); d[11] := $3F;
@@ -134,6 +135,33 @@ begin
   d := Copy(p3); d[Length(d) - 5000] := d[Length(d) - 5000] xor $40;
   back := TryDecode(d, Length(a));
   Check((back = nil) or not Same(back, a), 'a damaged block does not give the file');
+  { LZMA in the model's place (-m1), the same way }
+  spare := 3; CmBudget := @spare;
+  CodecFast := True;
+  pf := CodecEncode(a, st);
+  Check(pf[5] = $40 + 4, 'fast: its model byte');
+  Check(Same(CodecEncodeChecked(a, st, md), pf), 'fast: the same payload checked');
+  CmBudget := nil;
+  Check(Same(CodecEncode(a, st), pf), 'fast: the same payload with no thread');
+  d := Copy(a, 0, 300000);
+  pc := CodecEncodeChecked(d, st, md);
+  CodecFast := False;
+  Check(pc[5] = $40 + 3, 'fast, one stream: its model byte');
+  Check(Same(CodecDecode(pc, 0, QWord(Length(d))), d), 'fast, one stream: back');
+  Check(Same(CodecDecode(pf, 0, QWord(Length(a))), a), 'fast: back byte for byte');
+  { without the 64 there is no such model }
+  d := Copy(pf); d[5] := 4;
+  Check(TryDecode(d, Length(a)) = nil, 'fast: an unknown model refused');
+  { damage anywhere: a refusal or other bytes }
+  k := 0;
+  while k < Length(pf) do begin
+    d := Copy(pf); d[k] := d[k] xor $10;
+    back := TryDecode(d, Length(a));
+    Check((back = nil) or (Length(back) = Length(a)), 'fast: damage at ' + IntToStr(k));
+    Inc(k, 1 + Length(pf) div 60);
+  end;
+  d := Copy(pf, 0, Length(pf) - 100);
+  Check(TryDecode(d, Length(a)) = nil, 'fast: a payload cut short refused');
   if ParamCount >= 1 then Save(p3, ParamStr(1));
   Writeln('blocks: ', Length(a), ' -> ', Length(p3), ' B, ', GetTickCount64 - t, ' ms');
   if failures = 0 then Writeln('test_blocks: ok') else begin

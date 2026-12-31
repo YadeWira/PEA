@@ -21,7 +21,7 @@ unit peablocks;
 
 interface
 
-uses SysUtils, Classes, peacm, peathread;
+uses SysUtils, Classes, peacm, pealzma, peathread;
 
 const
   { the block size this version writes; a stream records its own }
@@ -29,6 +29,11 @@ const
   { the sizes a stream may record }
   CM_BLOCK_MIN = 1 shl 20;
   CM_BLOCK_MAX = 1 shl 30;
+  { `ver` below: peacm's CM_*, or LZMA in the model's place (pea a -m1),
+    with the literal's position taken into account for ARM64's 4-byte
+    instructions }
+  CM_LZMA = 16;
+  CM_LZMA_A64 = 17;
 
 var
   { above it the codec writes blocks (CM_BLOCK; the tests make it smaller,
@@ -59,6 +64,10 @@ type
   it does not come back. }
 function CmCompressChecked(const src: TBytes; first, len: SizeInt; ver: Integer): TBytes;
 
+{ One stream, by peacm or LZMA as `ver` says. }
+function CmCompressOne(const src: TBytes; first, len: SizeInt; ver: Integer): TBytes;
+function CmDecompressOne(const c: TBytes; first, clen, outLen: SizeInt; ver: Integer): TBytes;
+
 { CmCompressBlocks, each block checked the same way. }
 function CmCompressBlocksChecked(const src: TBytes; first, len, block: SizeInt; ver: Integer): TBlockStreams;
 
@@ -78,6 +87,47 @@ function CmDecompressBlocks(const c: TBytes; const pos, clen: array of SizeInt;
   block, outLen: SizeInt; ver: Integer): TBytes;
 
 implementation
+
+const
+  LZMA_LC = 3;
+  LZMA_PB = 2;
+  { 64 and more give the same size within 0.2% and take longer }
+  LZMA_FB = 32;
+
+function LzmaLp(ver: Integer): Integer;
+begin
+  if ver = CM_LZMA_A64 then Result := 1 else Result := 0;
+end;
+
+function CmCompressOne(const src: TBytes; first, len: SizeInt; ver: Integer): TBytes;
+var dict: LongWord; n: SizeUInt; r: Integer;
+begin
+  if ver < CM_LZMA then Exit(CmCompress(src, first, len, ver));
+  Result := nil;
+  if len = 0 then Exit;
+  dict := 1 shl 16;
+  while (dict < 1 shl 30) and (SizeInt(dict) < len) do dict := dict shl 1;
+  SetLength(Result, LzmaBound(len));
+  r := LzmaEncodeRaw(@src[first], len, LZMA_LC, LzmaLp(ver), LZMA_PB, dict, 1, LZMA_FB,
+    @Result[0], Length(Result), n);
+  if r = LZMA_E_NOMEM then raise EOutOfMemory.Create('LZMA: no memory');
+  if r <> LZMA_OK then raise Exception.Create('LZMA: error ' + IntToStr(r));
+  SetLength(Result, n);
+end;
+
+{ as CmDecompress, a damaged stream gives other bytes (what it could not
+  decode: zeros), never a fault }
+function CmDecompressOne(const c: TBytes; first, clen, outLen: SizeInt; ver: Integer): TBytes;
+var used, got: SizeUInt; src: PByte; r: Integer;
+begin
+  if ver < CM_LZMA then Exit(CmDecompress(c, first, clen, outLen, ver));
+  Result := nil;
+  SetLength(Result, outLen);
+  if outLen = 0 then Exit;
+  if clen > 0 then src := @c[first] else src := nil;
+  r := LzmaDecodeRaw(src, clen, LZMA_LC, LzmaLp(ver), LZMA_PB, @Result[0], outLen, used, got);
+  if r = LZMA_E_NOMEM then raise EOutOfMemory.Create('LZMA: no memory');
+end;
 
 type
   TBlockRun = class
@@ -114,9 +164,9 @@ begin
   if m > block then m := block;
   if not decoding then begin
     if checked then streams[k] := CmCompressChecked(src, first + p, m, ver)
-    else streams[k] := CmCompress(src, first + p, m, ver);
+    else streams[k] := CmCompressOne(src, first + p, m, ver);
   end else begin
-    d := CmDecompress(src, pos[k], clen[k], m, ver);
+    d := CmDecompressOne(src, pos[k], clen[k], m, ver);
     Move(d[0], outp[p], m);
   end;
 end;
@@ -249,7 +299,8 @@ function CmCompressChecked(const src: TBytes; first, len: SizeInt; ver: Integer)
 var pipe: TCmPipe; chk: TChecker; d: TBytes;
 begin
   chk := nil;
-  if (len > 0) and Borrow then begin
+  { LZMA decodes so much faster than it codes that a thread is not worth it }
+  if (len > 0) and (ver < CM_LZMA) and Borrow then begin
     CmPipeInit(pipe, len, ver);
     try
       try
@@ -281,8 +332,8 @@ begin
     if chk <> nil then Exit;
   end;
   { no thread to borrow: one after the other }
-  Result := CmCompress(src, first, len, ver);
-  d := CmDecompress(Result, 0, Length(Result), len, ver);
+  Result := CmCompressOne(src, first, len, ver);
+  d := CmDecompressOne(Result, 0, Length(Result), len, ver);
   if (len > 0) and not CompareMem(@d[0], @src[first], len) then
     raise ECmCheck.Create('the model''s stream does not decode back to its input');
 end;
